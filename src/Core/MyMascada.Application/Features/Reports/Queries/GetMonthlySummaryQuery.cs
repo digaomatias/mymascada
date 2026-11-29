@@ -9,6 +9,7 @@ public class GetMonthlySummaryQuery : IRequest<MonthlySummaryDto>
     public Guid UserId { get; set; }
     public int Year { get; set; }
     public int Month { get; set; }
+    public string? Currency { get; set; }
 }
 
 public class GetMonthlySummaryQueryHandler : IRequestHandler<GetMonthlySummaryQuery, MonthlySummaryDto>
@@ -27,10 +28,10 @@ public class GetMonthlySummaryQueryHandler : IRequestHandler<GetMonthlySummaryQu
         var monthEnd = monthStart.AddMonths(1).AddTicks(-1); // End of the last day of the month
 
         // Get transactions for the month
-        var monthlyTransactions = await _transactionRepository.GetByDateRangeAsync(
-            request.UserId,
-            monthStart,
-            monthEnd);
+        var monthlyTransactions = request.Currency is { } currency
+            ? await _transactionRepository.GetReportTransactionsAsync(
+                request.UserId, monthStart, monthEnd, currency, cancellationToken)
+            : await _transactionRepository.GetByDateRangeAsync(request.UserId, monthStart, monthEnd);
         
         var transactionList = monthlyTransactions.ToList();
 

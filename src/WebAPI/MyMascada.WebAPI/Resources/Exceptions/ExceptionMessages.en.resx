@@ -68,4 +68,90 @@
     <value>The service is temporarily unavailable. Please try again later.</value>
   </data>
 
+
+  <!-- MCP tool errors -->
+  <data name="mcp_invalidInput" xml:space="preserve">
+    <value>Check the tool input and try again.</value>
+  </data>
+  <data name="mcp_invalidState" xml:space="preserve">
+    <value>This operation is unavailable in the current state.</value>
+  </data>
+  <data name="mcp_notFound" xml:space="preserve">
+    <value>The requested resource is unavailable or you do not have access.</value>
+  </data>
+  <data name="mcp_operationFailed" xml:space="preserve">
+    <value>The operation failed. Try again later.</value>
+  </data>
+  <data name="mcp_page" xml:space="preserve">
+    <value>Page must be between 1 and 10,000.</value>
+  </data>
+  <data name="mcp_pageSize" xml:space="preserve">
+    <value>The limit must be between 1 and 100.</value>
+  </data>
+  <data name="mcp_positiveId" xml:space="preserve">
+    <value>Resource IDs must be positive integers.</value>
+  </data>
+  <data name="mcp_transactionIds" xml:space="preserve">
+    <value>Provide 1 to 100 positive transaction IDs.</value>
+  </data>
+  <data name="mcp_dateRange" xml:space="preserve">
+    <value>The end date must be on or after the start date.</value>
+  </data>
+  <data name="mcp_amountRange" xml:space="preserve">
+    <value>The maximum amount must be greater than or equal to the minimum.</value>
+  </data>
+  <data name="mcp_absoluteAmountRange" xml:space="preserve">
+    <value>Provide nonnegative amount bounds with a maximum at least as large as the minimum.</value>
+  </data>
+  <data name="mcp_searchTerm" xml:space="preserve">
+    <value>The search term must contain at most 200 characters.</value>
+  </data>
+  <data name="mcp_transferFilters" xml:space="preserve">
+    <value>Choose transfer filters that allow transfers when requesting only transfers.</value>
+  </data>
+  <data name="mcp_currency" xml:space="preserve">
+    <value>Provide a three-letter currency code, such as NZD.</value>
+  </data>
+  <data name="mcp_currencyUnavailable" xml:space="preserve">
+    <value>A currency could not be determined safely for this resource.</value>
+  </data>
+  <data name="mcp_period" xml:space="preserve">
+    <value>Choose a valid period within the supported limits.</value>
+  </data>
+  <data name="mcp_jobId" xml:space="preserve">
+    <value>Provide the job ID returned when the sync was queued.</value>
+  </data>
+  <data name="mcp_name" xml:space="preserve">
+    <value>Provide a name with 1 to 100 characters.</value>
+  </data>
+  <data name="mcp_description" xml:space="preserve">
+    <value>The description must contain at most 500 characters.</value>
+  </data>
+  <data name="mcp_color" xml:space="preserve">
+    <value>Provide a six-digit hexadecimal color with a leading #.</value>
+  </data>
+  <data name="mcp_icon" xml:space="preserve">
+    <value>The icon must be a name of up to 50 letters, digits, hyphens, or underscores.</value>
+  </data>
+  <data name="mcp_rulePreview" xml:space="preserve">
+    <value>Provide either a saved rule ID or a draft rule.</value>
+  </data>
+  <data name="mcp_rulePattern" xml:space="preserve">
+    <value>Provide a supported rule pattern of up to 500 characters.</value>
+  </data>
+  <data name="mcp_ruleConditions" xml:space="preserve">
+    <value>Provide up to 20 valid rule conditions with values of up to 500 characters each.</value>
+  </data>
+  <data name="mcp_categoryUnavailable" xml:space="preserve">
+    <value>The category is unavailable or you do not have access.</value>
+  </data>
+  <data name="mcp_amount" xml:space="preserve">
+    <value>Provide a valid amount in the stated currency with up to two decimal places.</value>
+  </data>
+  <data name="mcp_notes" xml:space="preserve">
+    <value>Notes must contain at most 1,000 characters.</value>
+  </data>
+  <data name="mcp_splits" xml:space="preserve">
+    <value>Provide up to 20 valid split lines with a category and nonzero amount in cents for each line.</value>
+  </data>
 </root>

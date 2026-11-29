@@ -80,6 +80,10 @@ public class RulesController : ControllerBase
             var rule = await _mediator.Send(command);
             return CreatedAtAction(nameof(GetRule), new { id = rule.Id }, rule);
         }
+        catch (ArgumentException ex) when (ex.ParamName == nameof(CreateRuleCommand.CategoryId))
+        {
+            return BadRequest(new { error = "Category not found" });
+        }
         catch (Exception ex)
         {
             return StatusCode(500, new { error = "Failed to create rule" });
@@ -99,7 +103,11 @@ public class RulesController : ControllerBase
             var rule = await _mediator.Send(command);
             return Ok(rule);
         }
-        catch (ArgumentException)
+        catch (ArgumentException ex) when (ex.ParamName == nameof(CreateRuleCommand.CategoryId))
+        {
+            return BadRequest(new { error = "Category not found" });
+        }
+        catch (Exception ex) when (ex is ArgumentException or KeyNotFoundException)
         {
             return NotFound(new { error = "Rule not found" });
         }
@@ -140,6 +148,10 @@ public class RulesController : ControllerBase
             var command = new TestRuleCommand { RuleId = id, UserId = userId, MaxResults = maxResults };
             var result = await _mediator.Send(command);
             return Ok(result);
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound(new { error = "Rule not found" });
         }
         catch (Exception ex)
         {
@@ -232,6 +244,10 @@ public class RulesController : ControllerBase
             command.UserId = _currentUserService.GetUserId();
             var rule = await _mediator.Send(command);
             return CreatedAtAction(nameof(GetRule), new { id = rule.Id }, rule);
+        }
+        catch (ArgumentException ex) when (ex.ParamName == nameof(CreateRuleCommand.CategoryId))
+        {
+            return BadRequest(new { error = "Category not found" });
         }
         catch (Exception ex)
         {

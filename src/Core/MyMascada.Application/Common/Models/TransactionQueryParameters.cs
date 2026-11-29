@@ -16,6 +16,7 @@ public class TransactionQueryParameters
     public DateTime? EndDate { get; set; }
     public decimal? MinAmount { get; set; }
     public decimal? MaxAmount { get; set; }
+    public bool UseSignedAmountFilters { get; set; }
     public TransactionStatus? Status { get; set; }
     public string? SearchTerm { get; set; }
     public bool? IsReviewed { get; set; }
@@ -45,6 +46,7 @@ public class TransactionQueryParameters
             EndDate = query.EndDate,
             MinAmount = query.MinAmount,
             MaxAmount = query.MaxAmount,
+            UseSignedAmountFilters = query.UseSignedAmountFilters,
             Status = query.Status,
             SearchTerm = query.SearchTerm,
             IsReviewed = query.IsReviewed,

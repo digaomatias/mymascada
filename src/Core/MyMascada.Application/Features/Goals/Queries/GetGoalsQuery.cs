@@ -11,6 +11,8 @@ public class GetGoalsQuery : IRequest<IEnumerable<GoalSummaryDto>>
 {
     public Guid UserId { get; set; }
     public bool IncludeCompleted { get; set; } = false;
+    public int Offset { get; set; }
+    public int? Limit { get; set; }
 }
 
 public class GetGoalsQueryHandler : IRequestHandler<GetGoalsQuery, IEnumerable<GoalSummaryDto>>
@@ -26,10 +28,12 @@ public class GetGoalsQueryHandler : IRequestHandler<GetGoalsQuery, IEnumerable<G
 
     public async Task<IEnumerable<GoalSummaryDto>> Handle(GetGoalsQuery request, CancellationToken cancellationToken)
     {
-        var goals = request.IncludeCompleted
-            ? await _goalRepository.GetGoalsForUserAsync(request.UserId, cancellationToken)
-            : await _goalRepository.GetActiveGoalsForUserAsync(request.UserId, cancellationToken);
-
+        var goals = request.Limit is { } limit
+            ? await _goalRepository.GetGoalPageAsync(
+                request.UserId, request.IncludeCompleted, request.Offset, limit, cancellationToken)
+            : request.IncludeCompleted
+                ? await _goalRepository.GetGoalsForUserAsync(request.UserId, cancellationToken)
+                : await _goalRepository.GetActiveGoalsForUserAsync(request.UserId, cancellationToken);
         var goalsList = goals.ToList();
 
         // Batch-load account balances for goals with linked accounts
@@ -46,6 +50,10 @@ public class GetGoalsQueryHandler : IRequestHandler<GetGoalsQuery, IEnumerable<G
         }
 
         var dtos = goalsList.Select(g => MapToSummaryDto(g, accountBalances)).ToList();
+        if (request.Limit.HasValue)
+        {
+            return dtos;
+        }
 
         // Server-side sort: inactive last, pinned first, journeyPriority, state urgency, daysRemaining
         var sorted = dtos
@@ -77,6 +85,7 @@ public class GetGoalsQueryHandler : IRequestHandler<GetGoalsQuery, IEnumerable<G
         var currentAmount = goal.LinkedAccountId.HasValue
             ? accountBalances.GetValueOrDefault(goal.LinkedAccountId.Value, 0m)
             : goal.CurrentAmount;
+        var hasLinkedAccountAccess = goal.LinkedAccountId is { } accountId && accountBalances.ContainsKey(accountId);
 
         var progressPercentage = goal.TargetAmount > 0
             ? Math.Round((currentAmount / goal.TargetAmount) * 100, 2)
@@ -103,7 +112,9 @@ public class GetGoalsQueryHandler : IRequestHandler<GetGoalsQuery, IEnumerable<G
             Status = status,
             Deadline = goal.Deadline,
             DaysRemaining = daysRemaining,
-            LinkedAccountName = goal.Account?.Name,
+            LinkedAccountName = hasLinkedAccountAccess ? goal.Account?.Name : null,
+            LinkedAccountCurrency = hasLinkedAccountAccess ? goal.Account?.Currency : null,
+            ProgressAvailable = !goal.LinkedAccountId.HasValue || hasLinkedAccountAccess,
             IsPinned = goal.IsPinned,
             TrackingState = trackingState,
             JourneyStage = journeyStage,

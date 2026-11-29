@@ -24,7 +24,8 @@ public class BudgetCalculationService : IBudgetCalculationService
     public async Task<BudgetDetailDto> CalculateBudgetProgressAsync(
         Budget budget,
         Guid userId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? spendingCurrency = null)
     {
         var periodStart = budget.StartDate;
         var periodEnd = budget.GetPeriodEndDate();
@@ -43,7 +44,8 @@ public class BudgetCalculationService : IBudgetCalculationService
             periodStart,
             periodEnd,
             includeSubcategories: true, // We'll handle per-category setting below
-            cancellationToken);
+            cancellationToken,
+            spendingCurrency);
 
         // Build category progress list
         var categoryProgress = new List<BudgetCategoryProgressDto>();
@@ -64,7 +66,8 @@ public class BudgetCalculationService : IBudgetCalculationService
                     periodStart,
                     periodEnd,
                     includeSubcategories: false,
-                    cancellationToken);
+                    cancellationToken,
+                    spendingCurrency);
             }
             else
             {
@@ -139,13 +142,23 @@ public class BudgetCalculationService : IBudgetCalculationService
         };
     }
 
-    public async Task<CategorySpendingSummaryDto> GetCategorySpendingAsync(
+    public Task<CategorySpendingSummaryDto> GetCategorySpendingAsync(
         int categoryId,
         Guid userId,
         DateTime startDate,
         DateTime endDate,
         bool includeSubcategories = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetCategorySpendingAsync(categoryId, userId, startDate, endDate, includeSubcategories, cancellationToken, null);
+
+    private async Task<CategorySpendingSummaryDto> GetCategorySpendingAsync(
+        int categoryId,
+        Guid userId,
+        DateTime startDate,
+        DateTime endDate,
+        bool includeSubcategories,
+        CancellationToken cancellationToken,
+        string? spendingCurrency)
     {
         // Get the category with its hierarchy
         var category = await _categoryRepository.GetByIdAsync(categoryId);
@@ -172,17 +185,14 @@ public class BudgetCalculationService : IBudgetCalculationService
         }
 
         // Get transactions for the period
-        var transactions = await _transactionRepository.GetByDateRangeAsync(
-            userId, startDate, endDate);
-
-        // Filter and sum expenses for these categories
-        // Expenses are negative amounts, transfers excluded
-        var relevantTransactions = transactions
-            .Where(t => t.Amount < 0
-                        && t.CategoryId.HasValue
-                        && categoryIds.Contains(t.CategoryId.Value)
-                        && !t.TransferId.HasValue)
-            .ToList();
+        var relevantTransactions = spendingCurrency is { } currency
+            ? await _transactionRepository.GetReportTransactionsAsync(
+                userId, startDate, endDate, currency, cancellationToken,
+                expensesOnly: true, categoryIds: categoryIds)
+            : (await _transactionRepository.GetByDateRangeAsync(userId, startDate, endDate))
+                .Where(t => t.Amount < 0 && t.CategoryId.HasValue &&
+                    categoryIds.Contains(t.CategoryId.Value) && !t.TransferId.HasValue)
+                .ToList();
 
         var totalSpent = relevantTransactions.Sum(t => Math.Abs(t.Amount));
 
@@ -197,13 +207,23 @@ public class BudgetCalculationService : IBudgetCalculationService
         };
     }
 
-    public async Task<Dictionary<int, CategorySpendingSummaryDto>> GetCategorySpendingBatchAsync(
+    public Task<Dictionary<int, CategorySpendingSummaryDto>> GetCategorySpendingBatchAsync(
         IEnumerable<int> categoryIds,
         Guid userId,
         DateTime startDate,
         DateTime endDate,
         bool includeSubcategories = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetCategorySpendingBatchAsync(categoryIds, userId, startDate, endDate, includeSubcategories, cancellationToken, null);
+
+    private async Task<Dictionary<int, CategorySpendingSummaryDto>> GetCategorySpendingBatchAsync(
+        IEnumerable<int> categoryIds,
+        Guid userId,
+        DateTime startDate,
+        DateTime endDate,
+        bool includeSubcategories,
+        CancellationToken cancellationToken,
+        string? spendingCurrency)
     {
         var result = new Dictionary<int, CategorySpendingSummaryDto>();
         var categoryIdList = categoryIds.ToList();
@@ -235,13 +255,13 @@ public class BudgetCalculationService : IBudgetCalculationService
         }
 
         // Get all transactions for the period in a single query
-        var transactions = await _transactionRepository.GetByDateRangeAsync(
-            userId, startDate, endDate);
-
-        // Filter to expenses only (negative amounts, no transfers)
-        var expenses = transactions
-            .Where(t => t.Amount < 0 && t.CategoryId.HasValue && !t.TransferId.HasValue)
-            .ToList();
+        var expenses = spendingCurrency is { } currency
+            ? await _transactionRepository.GetReportTransactionsAsync(
+                userId, startDate, endDate, currency, cancellationToken,
+                expensesOnly: true, categoryIds: categoryToIncludedIds.Values.SelectMany(ids => ids).ToHashSet())
+            : (await _transactionRepository.GetByDateRangeAsync(userId, startDate, endDate))
+                .Where(t => t.Amount < 0 && t.CategoryId.HasValue && !t.TransferId.HasValue)
+                .ToList();
 
         // Group by category ID for efficient lookup
         var transactionsByCategory = expenses
@@ -571,7 +591,8 @@ public class BudgetCalculationService : IBudgetCalculationService
     public async Task<BudgetSummaryDto> ToBudgetSummaryAsync(
         Budget budget,
         Guid userId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? spendingCurrency = null)
     {
         var periodStart = budget.StartDate;
         var periodEnd = budget.GetPeriodEndDate();
@@ -593,7 +614,8 @@ public class BudgetCalculationService : IBudgetCalculationService
                 periodStart,
                 periodEnd,
                 includeSubcategories: true,
-                cancellationToken);
+                cancellationToken,
+                spendingCurrency);
 
             foreach (var bc in budget.BudgetCategories.Where(bc => !bc.IsDeleted))
             {
@@ -606,7 +628,8 @@ public class BudgetCalculationService : IBudgetCalculationService
                         periodStart,
                         periodEnd,
                         includeSubcategories: false,
-                        cancellationToken);
+                        cancellationToken,
+                        spendingCurrency);
                     totalSpent += actualSpending.TotalSpent;
                 }
                 else

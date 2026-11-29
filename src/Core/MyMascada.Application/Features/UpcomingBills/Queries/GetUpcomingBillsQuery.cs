@@ -11,6 +11,7 @@ public class GetUpcomingBillsQuery : IRequest<UpcomingBillsResponse>
 {
     public Guid UserId { get; set; }
     public int DaysAhead { get; set; } = 7;
+    public string? Currency { get; set; }
 }
 
 public class GetUpcomingBillsQueryHandler : IRequestHandler<GetUpcomingBillsQuery, UpcomingBillsResponse>
@@ -27,6 +28,7 @@ public class GetUpcomingBillsQueryHandler : IRequestHandler<GetUpcomingBillsQuer
         return await _recurringPatternService.GetUpcomingBillsAsync(
             request.UserId,
             request.DaysAhead,
-            cancellationToken);
+            cancellationToken,
+            request.Currency);
     }
 }

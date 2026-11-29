@@ -28,6 +28,7 @@ public class TransactionDto
     // Account information
     public int AccountId { get; set; }
     public string AccountName { get; set; } = string.Empty;
+    public string? Currency { get; set; }
     
     // Category information
     public int? CategoryId { get; set; }

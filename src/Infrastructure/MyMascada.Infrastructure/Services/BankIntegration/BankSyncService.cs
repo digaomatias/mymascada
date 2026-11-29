@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.BankConnections.DTOs;
@@ -21,6 +22,7 @@ public class BankSyncService : IBankSyncService
     private readonly IImportAnalysisService _importAnalysisService;
     private readonly ITransactionRepository _transactionRepository;
     private readonly IBankCategoryMappingService _categoryMappingService;
+    private readonly IAccountAccessService _accountAccessService;
     private readonly AkahuOptions _akahuOptions;
     private readonly IApplicationLogger<BankSyncService> _logger;
 
@@ -71,6 +73,7 @@ public class BankSyncService : IBankSyncService
         IImportAnalysisService importAnalysisService,
         ITransactionRepository transactionRepository,
         IBankCategoryMappingService categoryMappingService,
+        IAccountAccessService accountAccessService,
         IOptions<AkahuOptions> akahuOptions,
         IApplicationLogger<BankSyncService> logger)
     {
@@ -78,6 +81,7 @@ public class BankSyncService : IBankSyncService
         _connectionRepository = connectionRepository ?? throw new ArgumentNullException(nameof(connectionRepository));
         _syncLogRepository = syncLogRepository ?? throw new ArgumentNullException(nameof(syncLogRepository));
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
+        _accountAccessService = accountAccessService ?? throw new ArgumentNullException(nameof(accountAccessService));
         _importAnalysisService = importAnalysisService ?? throw new ArgumentNullException(nameof(importAnalysisService));
         _transactionRepository = transactionRepository ?? throw new ArgumentNullException(nameof(transactionRepository));
         _categoryMappingService = categoryMappingService ?? throw new ArgumentNullException(nameof(categoryMappingService));
@@ -85,8 +89,31 @@ public class BankSyncService : IBankSyncService
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
+    /// <summary>
+    /// One gate per connection. Duplicate detection reads existing rows before inserting, so two
+    /// overlapping syncs of the same connection (e.g. a manual sync and a sync-all job, or a
+    /// webhook) could each import the same provider transaction. Serializing them lets the second
+    /// sync see the first one's rows. This is process-local: it assumes a single API instance runs
+    /// the Hangfire server and receives webhooks.
+    /// </summary>
+    private static readonly ConcurrentDictionary<int, SemaphoreSlim> ConnectionGates = new();
+
     /// <inheritdoc />
     public async Task<BankSyncResult> SyncAccountAsync(int bankConnectionId, BankSyncType syncType, CancellationToken ct = default)
+    {
+        var gate = ConnectionGates.GetOrAdd(bankConnectionId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            return await SyncAccountCoreAsync(bankConnectionId, syncType, ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<BankSyncResult> SyncAccountCoreAsync(int bankConnectionId, BankSyncType syncType, CancellationToken ct)
     {
         var startedAt = DateTime.UtcNow;
 
@@ -113,6 +140,17 @@ public class BankSyncService : IBankSyncService
 
         try
         {
+            // The connection owner must still be able to write to the account (owner or accepted
+            // Manager share). This stops imports after a share is revoked or downgraded to Viewer.
+            if (!await _accountAccessService.CanModifyAccountAsync(connection.UserId, connection.AccountId))
+            {
+                _logger.LogWarning(
+                    "Skipping sync for connection {ConnectionId}: user {UserId} can no longer modify account {AccountId}",
+                    bankConnectionId, connection.UserId, connection.AccountId);
+                return await CompleteSyncWithErrorAsync(syncLog, connection,
+                    "The connection owner no longer has write access to this account", ct);
+            }
+
             // 3. Get the provider
             var provider = _providerFactory.GetProvider(connection.ProviderId);
             if (provider == null)

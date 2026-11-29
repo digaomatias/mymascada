@@ -36,7 +36,7 @@ public class TransactionRepository : ITransactionRepository
                                      accessibleIds.Contains(t.AccountId));
     }
 
-    public async Task<Transaction?> GetByIdWithSplitsAsync(int id, Guid userId)
+    public async Task<Transaction?> GetByIdWithSplitsAsync(int id, Guid userId, CancellationToken cancellationToken = default)
     {
         var accessibleIds = await _accountAccess.GetAccessibleAccountIdsAsync(userId);
         return await _context.Transactions
@@ -45,7 +45,7 @@ public class TransactionRepository : ITransactionRepository
             .Include(t => t.Splits)
                 .ThenInclude(s => s.Category)
             .FirstOrDefaultAsync(t => t.Id == id &&
-                                     accessibleIds.Contains(t.AccountId));
+                                     accessibleIds.Contains(t.AccountId), cancellationToken);
     }
 
     public async Task<IEnumerable<Transaction>> GetByAccountIdAsync(int accountId, Guid userId)
@@ -84,7 +84,7 @@ public class TransactionRepository : ITransactionRepository
             .ToListAsync();
     }
 
-    public async Task<(IEnumerable<Transaction> transactions, int totalCount)> GetFilteredAsync(GetTransactionsQuery request)
+    public async Task<(IEnumerable<Transaction> transactions, int totalCount)> GetFilteredAsync(GetTransactionsQuery request, CancellationToken cancellationToken = default)
     {
         var parameters = TransactionQueryParameters.FromGetTransactionsQuery(request);
 
@@ -92,7 +92,7 @@ public class TransactionRepository : ITransactionRepository
         var baseQuery = await _queryService.BuildTransactionQueryAsync(parameters);
 
         // Get total count before pagination
-        var totalCount = await baseQuery.CountAsync();
+        var totalCount = await baseQuery.CountAsync(cancellationToken);
 
         // Apply sorting and pagination
         var sortedQuery = _queryService.ApplySorting(baseQuery, request.SortBy, request.SortDirection);
@@ -101,7 +101,7 @@ public class TransactionRepository : ITransactionRepository
         var transactions = await paginatedQuery
             .Include(t => t.Account)
             .Include(t => t.Category)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return (transactions, totalCount);
     }
@@ -417,6 +417,51 @@ public class TransactionRepository : ITransactionRepository
             .ToListAsync();
     }
 
+    public async Task<IReadOnlyList<Transaction>> GetReportTransactionsAsync(
+        Guid userId,
+        DateTime startDate,
+        DateTime endDate,
+        string currency,
+        CancellationToken cancellationToken,
+        bool expensesOnly = false,
+        bool categorizedOnly = false,
+        IReadOnlyCollection<int>? categoryIds = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var accessibleIds = await _accountAccess.GetAccessibleAccountIdsAsync(userId);
+        var inclusiveEndDate = endDate.EndOfDayUtc();
+
+        var query = _context.Transactions
+            .AsNoTracking()
+            .Include(t => t.Category)
+            .Where(t => accessibleIds.Contains(t.AccountId) &&
+                        !t.Account.IsDeleted &&
+                        !t.IsExcluded &&
+                        t.Status != TransactionStatus.Cancelled &&
+                        !t.TransferId.HasValue &&
+                        t.Type != TransactionType.TransferComponent &&
+                        t.Account.Currency.ToUpper() == currency &&
+                        t.TransactionDate >= startDate &&
+                        t.TransactionDate <= inclusiveEndDate);
+
+        if (expensesOnly)
+        {
+            query = query.Where(t => t.Amount < 0);
+        }
+
+        if (categorizedOnly)
+        {
+            query = query.Where(t => t.Category != null && !t.Category.IsDeleted);
+        }
+
+        if (categoryIds is { Count: > 0 })
+        {
+            query = query.Where(t => t.CategoryId.HasValue && categoryIds.Contains(t.CategoryId.Value));
+        }
+
+        return await query.ToListAsync(cancellationToken);
+    }
+
     public async Task<IEnumerable<Transaction>> GetTransactionsByDateRangeAsync(int accountId, DateTime startDate, DateTime endDate, Guid userId)
     {
         if (!await _accountAccess.CanAccessAccountAsync(userId, accountId))
@@ -523,9 +568,9 @@ public class TransactionRepository : ITransactionRepository
             .ToListAsync();
     }
 
-    public async Task SaveChangesAsync()
+    public async Task SaveChangesAsync(CancellationToken cancellationToken = default)
     {
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(cancellationToken);
     }
 
     // Data integrity methods - owner-only operations

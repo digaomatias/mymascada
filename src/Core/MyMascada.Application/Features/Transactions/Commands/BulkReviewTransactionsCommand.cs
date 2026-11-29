@@ -1,5 +1,6 @@
 using MediatR;
 using MyMascada.Application.Common.Interfaces;
+using MyMascada.Application.Features.Transactions.DTOs;
 
 namespace MyMascada.Application.Features.Transactions.Commands;
 
@@ -15,6 +16,12 @@ public class BulkReviewTransactionsResult
     public int TotalProcessed { get; set; }
     public bool Success { get; set; }
     public string Message { get; set; } = string.Empty;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<TransactionBatchIssue> Issues { get; set; } = [];
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int AlreadyReviewedCount { get; set; }
 }
 
 public class BulkReviewTransactionsCommandHandler : IRequestHandler<BulkReviewTransactionsCommand, BulkReviewTransactionsResult>
@@ -56,18 +63,25 @@ public class BulkReviewTransactionsCommandHandler : IRequestHandler<BulkReviewTr
             var transactions = (await _transactionRepository.GetTransactionsByIdsAsync(
                 request.TransactionIds, request.UserId, cancellationToken)).ToList();
 
+            var foundIds = transactions.Select(transaction => transaction.Id).ToHashSet();
+            var issues = request.TransactionIds.Where(id => !foundIds.Contains(id))
+                .Select(id => new TransactionBatchIssue("notFound", id)).ToList();
             var reviewedCount = 0;
+            var alreadyReviewedCount = 0;
             var now = DateTime.UtcNow;
 
             foreach (var transaction in transactions)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!await _accountAccessService.CanModifyAccountAsync(request.UserId, transaction.AccountId))
                 {
+                    issues.Add(new("notFound", transaction.Id));
                     continue;
                 }
 
                 if (transaction.IsReviewed)
                 {
+                    alreadyReviewedCount++;
                     continue;
                 }
 
@@ -77,7 +91,7 @@ public class BulkReviewTransactionsCommandHandler : IRequestHandler<BulkReviewTr
             }
 
             // Save all changes in one batch
-            await _transactionRepository.SaveChangesAsync();
+            await _transactionRepository.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation("Successfully reviewed {ReviewedCount} of {TotalProcessed} transactions", reviewedCount, transactions.Count);
 
@@ -85,9 +99,15 @@ public class BulkReviewTransactionsCommandHandler : IRequestHandler<BulkReviewTr
             {
                 ReviewedCount = reviewedCount,
                 TotalProcessed = transactions.Count,
+                Issues = issues,
+                AlreadyReviewedCount = alreadyReviewedCount,
                 Success = true,
                 Message = $"Successfully reviewed {reviewedCount} transaction{(reviewedCount != 1 ? "s" : "")}"
             };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

@@ -11,6 +11,7 @@ public class GetCategoryTrendsQuery : IRequest<CategoryTrendsResponseDto>
     public DateTime? EndDate { get; set; }
     public List<int>? CategoryIds { get; set; }
     public int? Limit { get; set; }
+    public string? Currency { get; set; }
 }
 
 public class GetCategoryTrendsQueryHandler : IRequestHandler<GetCategoryTrendsQuery, CategoryTrendsResponseDto>
@@ -34,25 +35,13 @@ public class GetCategoryTrendsQueryHandler : IRequestHandler<GetCategoryTrendsQu
             .AddMonths(1).AddTicks(-1);
 
         // Get all transactions in the date range
-        var transactions = await _transactionRepository.GetByDateRangeAsync(
-            request.UserId,
-            startDate,
-            endDate);
-
-        var transactionList = transactions.ToList();
-
-        // Filter to expenses only (negative amounts), non-transfers, with categories
-        var expenseTransactions = transactionList
-            .Where(t => t.Amount < 0 && !t.TransferId.HasValue && t.Category != null)
-            .ToList();
-
-        // If category IDs specified, filter further
-        if (request.CategoryIds != null && request.CategoryIds.Any())
-        {
-            expenseTransactions = expenseTransactions
-                .Where(t => request.CategoryIds.Contains(t.Category!.Id))
-                .ToList();
-        }
+        var expenseTransactions = request.Currency is { } currency
+            ? await _transactionRepository.GetReportTransactionsAsync(
+                request.UserId, startDate, endDate, currency, cancellationToken,
+                expensesOnly: true, categorizedOnly: true, categoryIds: request.CategoryIds)
+            : (await _transactionRepository.GetByDateRangeAsync(request.UserId, startDate, endDate))
+                .Where(t => t.Amount < 0 && !t.TransferId.HasValue && t.Category != null &&
+                            (request.CategoryIds is not { Count: > 0 } ids || ids.Contains(t.Category.Id)));
 
         // Group by category and month
         var categoryMonthData = expenseTransactions
@@ -196,7 +185,9 @@ public class GetCategoryTrendsQueryHandler : IRequestHandler<GetCategoryTrendsQu
             };
         }).ToList();
 
-        var totalSpending = categories.Sum(c => c.TotalSpent);
+        var totalSpending = request.Currency != null
+            ? periodSummaries.Sum(p => p.TotalSpent)
+            : categories.Sum(c => c.TotalSpent);
         var avgMonthlySpending = monthCount > 0 ? totalSpending / monthCount : 0;
 
         return new CategoryTrendsResponseDto

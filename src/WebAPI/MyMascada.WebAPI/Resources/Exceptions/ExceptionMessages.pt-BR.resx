@@ -68,4 +68,90 @@
     <value>O servico esta temporariamente indisponivel. Por favor, tente novamente mais tarde.</value>
   </data>
 
+
+  <!-- MCP tool errors -->
+  <data name="mcp_invalidInput" xml:space="preserve">
+    <value>Verifique os dados da ferramenta e tente novamente.</value>
+  </data>
+  <data name="mcp_invalidState" xml:space="preserve">
+    <value>Esta operação está indisponível no estado atual.</value>
+  </data>
+  <data name="mcp_notFound" xml:space="preserve">
+    <value>O recurso solicitado está indisponível ou você não tem acesso.</value>
+  </data>
+  <data name="mcp_operationFailed" xml:space="preserve">
+    <value>A operação falhou. Tente novamente mais tarde.</value>
+  </data>
+  <data name="mcp_page" xml:space="preserve">
+    <value>A página deve estar entre 1 e 10.000.</value>
+  </data>
+  <data name="mcp_pageSize" xml:space="preserve">
+    <value>O limite deve estar entre 1 e 100.</value>
+  </data>
+  <data name="mcp_positiveId" xml:space="preserve">
+    <value>Os IDs dos recursos devem ser números inteiros positivos.</value>
+  </data>
+  <data name="mcp_transactionIds" xml:space="preserve">
+    <value>Informe de 1 a 100 IDs de transações positivos.</value>
+  </data>
+  <data name="mcp_dateRange" xml:space="preserve">
+    <value>A data final deve ser igual ou posterior à data inicial.</value>
+  </data>
+  <data name="mcp_amountRange" xml:space="preserve">
+    <value>O valor máximo deve ser maior ou igual ao mínimo.</value>
+  </data>
+  <data name="mcp_absoluteAmountRange" xml:space="preserve">
+    <value>Informe limites de valor não negativos, com o máximo maior ou igual ao mínimo.</value>
+  </data>
+  <data name="mcp_searchTerm" xml:space="preserve">
+    <value>O termo de busca deve ter no máximo 200 caracteres.</value>
+  </data>
+  <data name="mcp_transferFilters" xml:space="preserve">
+    <value>Escolha filtros que incluam transferências ao solicitar apenas transferências.</value>
+  </data>
+  <data name="mcp_currency" xml:space="preserve">
+    <value>Informe um código de moeda de três letras, como BRL.</value>
+  </data>
+  <data name="mcp_currencyUnavailable" xml:space="preserve">
+    <value>Não foi possível determinar a moeda deste recurso com segurança.</value>
+  </data>
+  <data name="mcp_period" xml:space="preserve">
+    <value>Escolha um período válido dentro dos limites disponíveis.</value>
+  </data>
+  <data name="mcp_jobId" xml:space="preserve">
+    <value>Informe o ID retornado quando a sincronização foi colocada na fila.</value>
+  </data>
+  <data name="mcp_name" xml:space="preserve">
+    <value>Informe um nome de 1 a 100 caracteres.</value>
+  </data>
+  <data name="mcp_description" xml:space="preserve">
+    <value>A descrição deve ter no máximo 500 caracteres.</value>
+  </data>
+  <data name="mcp_color" xml:space="preserve">
+    <value>Informe uma cor hexadecimal de seis dígitos precedida por #.</value>
+  </data>
+  <data name="mcp_icon" xml:space="preserve">
+    <value>O ícone deve ser um nome de até 50 letras, dígitos, hifens ou sublinhados.</value>
+  </data>
+  <data name="mcp_rulePreview" xml:space="preserve">
+    <value>Informe o ID de uma regra salva ou um rascunho de regra.</value>
+  </data>
+  <data name="mcp_rulePattern" xml:space="preserve">
+    <value>Informe um padrão de regra compatível de até 500 caracteres.</value>
+  </data>
+  <data name="mcp_ruleConditions" xml:space="preserve">
+    <value>Informe até 20 condições de regra válidas, com valores de até 500 caracteres cada.</value>
+  </data>
+  <data name="mcp_categoryUnavailable" xml:space="preserve">
+    <value>A categoria está indisponível ou você não tem acesso.</value>
+  </data>
+  <data name="mcp_amount" xml:space="preserve">
+    <value>Informe um valor válido na moeda indicada, com até duas casas decimais.</value>
+  </data>
+  <data name="mcp_notes" xml:space="preserve">
+    <value>As notas devem ter no máximo 1.000 caracteres.</value>
+  </data>
+  <data name="mcp_splits" xml:space="preserve">
+    <value>Informe até 20 divisões válidas, com categoria e valor diferente de zero com até duas casas decimais em cada linha.</value>
+  </data>
 </root>

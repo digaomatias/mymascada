@@ -26,6 +26,7 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
     private readonly IAkahuUserCredentialRepository _credentialRepository;
     private readonly IBankConnectionRepository _bankConnectionRepository;
     private readonly IAccountRepository _accountRepository;
+    private readonly IAccountAccessService _accountAccessService;
     private readonly ISettingsEncryptionService _encryptionService;
     private readonly IBankProviderFactory _providerFactory;
     private readonly IApplicationLogger<CompleteAkahuConnectionCommandHandler> _logger;
@@ -35,6 +36,7 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
         IAkahuUserCredentialRepository credentialRepository,
         IBankConnectionRepository bankConnectionRepository,
         IAccountRepository accountRepository,
+        IAccountAccessService accountAccessService,
         ISettingsEncryptionService encryptionService,
         IBankProviderFactory providerFactory,
         IApplicationLogger<CompleteAkahuConnectionCommandHandler> logger)
@@ -43,6 +45,7 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
         _credentialRepository = credentialRepository ?? throw new ArgumentNullException(nameof(credentialRepository));
         _bankConnectionRepository = bankConnectionRepository ?? throw new ArgumentNullException(nameof(bankConnectionRepository));
         _accountRepository = accountRepository ?? throw new ArgumentNullException(nameof(accountRepository));
+        _accountAccessService = accountAccessService ?? throw new ArgumentNullException(nameof(accountAccessService));
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
         _providerFactory = providerFactory ?? throw new ArgumentNullException(nameof(providerFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -77,9 +80,10 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
                 "Your stored credentials could not be decrypted. Please re-enter your Akahu tokens in the Bank Connections settings.", ex);
         }
 
-        // 2. Verify the MyMascada account exists and belongs to the user
+        // 2. Verify the MyMascada account exists and the user may write to it.
+        // A bank feed imports transactions, so read-only (Viewer) shares must not link one.
         var account = await _accountRepository.GetByIdAsync(request.AccountId, request.UserId);
-        if (account == null)
+        if (account == null || !await _accountAccessService.CanModifyAccountAsync(request.UserId, request.AccountId))
         {
             _logger.LogWarning(
                 "Account {AccountId} not found or does not belong to user {UserId}",

@@ -15,6 +15,15 @@ public class CategoryRepository : ICategoryRepository
         _context = context;
     }
 
+    public async Task<IReadOnlyList<Category>> GetPageAsync(
+        Guid userId, bool includeSystem, bool includeInactive, int skip, int take, CancellationToken cancellationToken) =>
+        await _context.Categories
+            .AsNoTracking()
+            .Where(c => (c.UserId == userId || (includeSystem && c.IsSystemCategory)) && (includeInactive || c.IsActive))
+            .OrderBy(c => c.SortOrder).ThenBy(c => c.Name).ThenBy(c => c.Id)
+            .Skip(skip).Take(take)
+            .ToListAsync(cancellationToken);
+
     public async Task<Category?> GetByIdAsync(int id)
     {
         return await _context.Categories

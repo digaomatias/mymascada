@@ -28,6 +28,23 @@ public class BudgetRepository : IBudgetRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Budget>> GetBudgetPageAsync(
+        Guid userId, bool includeInactive, int offset, int limit, CancellationToken cancellationToken)
+    {
+        return await _context.Budgets
+            .AsNoTracking()
+            .Include(budget => budget.BudgetCategories.Where(category => !category.IsDeleted))
+                .ThenInclude(category => category.Category)
+            .Where(budget => budget.UserId == userId && !budget.IsDeleted &&
+                (includeInactive ? budget.Status != BudgetStatus.Cancelled : budget.Status == BudgetStatus.Active))
+            .OrderByDescending(budget => budget.StartDate)
+            .ThenBy(budget => budget.Name)
+            .ThenBy(budget => budget.Id)
+            .Skip(offset)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IEnumerable<Budget>> GetActiveBudgetsForUserAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         return await _context.Budgets
@@ -93,7 +110,10 @@ public class BudgetRepository : IBudgetRepository
     {
         budget.UpdatedAt = DateTime.UtcNow;
 
-        _context.Budgets.Update(budget);
+        if (_context.Entry(budget).State == EntityState.Detached)
+        {
+            _context.Budgets.Update(budget);
+        }
         await _context.SaveChangesAsync(cancellationToken);
 
         // Reload with includes

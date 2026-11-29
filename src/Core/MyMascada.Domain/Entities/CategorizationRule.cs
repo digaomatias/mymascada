@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MyMascada.Domain.Common;
 using MyMascada.Domain.Enums;
 using System.ComponentModel.DataAnnotations;
@@ -135,7 +136,7 @@ public class CategorizationRule : BaseEntity
             RuleType.StartsWith => description.StartsWith(Pattern, comparison),
             RuleType.EndsWith => description.EndsWith(Pattern, comparison),
             RuleType.Equals => description.Equals(Pattern, comparison),
-            RuleType.Regex => TryRegexMatch(description, Pattern),
+            RuleType.Regex => RuleRegularExpression.IsMatch(description, Pattern, IsCaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
             _ => false
         };
     }
@@ -173,9 +174,9 @@ public class CategorizationRule : BaseEntity
     /// <summary>
     /// Checks if this rule fully matches the given transaction
     /// </summary>
-    public bool Matches(Transaction transaction)
+    public bool Matches(Transaction transaction, bool includeInactive = false)
     {
-        if (!IsActive)
+        if (!IsActive && !includeInactive)
             return false;
 
         // If rule has advanced conditions, use those instead of legacy pattern matching
@@ -301,20 +302,5 @@ public class CategorizationRule : BaseEntity
 
         var successfulApplications = Applications.Count(a => !a.WasCorrected);
         return (double)successfulApplications / totalApplications;
-    }
-
-    /// <summary>
-    /// Safely attempts to match a regular expression, returning false if the pattern is invalid
-    /// </summary>
-    private static bool TryRegexMatch(string actualValue, string pattern)
-    {
-        try
-        {
-            return System.Text.RegularExpressions.Regex.IsMatch(actualValue, pattern);
-        }
-        catch
-        {
-            return false; // Invalid regex pattern
-        }
     }
 }

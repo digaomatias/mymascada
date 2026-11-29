@@ -52,7 +52,7 @@ public class UpdateTransactionSplitsCommandHandler : IRequestHandler<UpdateTrans
         // serialization failure instead. Disposing without Commit rolls back.
         await using var dbTransaction = await _unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
 
-        var transaction = await _transactionRepository.GetByIdWithSplitsAsync(request.TransactionId, request.UserId);
+        var transaction = await _transactionRepository.GetByIdWithSplitsAsync(request.TransactionId, request.UserId, cancellationToken);
         if (transaction == null)
         {
             throw new ArgumentException($"Transaction with ID {request.TransactionId} not found or does not belong to user");
@@ -104,12 +104,12 @@ public class UpdateTransactionSplitsCommandHandler : IRequestHandler<UpdateTrans
 
         transaction.UpdatedAt = now;
 
-        await _transactionRepository.UpdateAsync(transaction);
+        await _transactionRepository.SaveChangesAsync(cancellationToken);
 
         // Re-load so newly added splits have their Category navigation populated
         // for the response DTO (CategoryName/CategoryColor). Inside the open
         // transaction this reads our own writes.
-        var updated = await _transactionRepository.GetByIdWithSplitsAsync(request.TransactionId, request.UserId);
+        var updated = await _transactionRepository.GetByIdWithSplitsAsync(request.TransactionId, request.UserId, cancellationToken);
         if (updated == null)
         {
             // Should be impossible inside the open transaction; fail loudly rather

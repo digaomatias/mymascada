@@ -19,15 +19,18 @@ public class SyncBankConnectionCommandHandler : IRequestHandler<SyncBankConnecti
 {
     private readonly IBankConnectionRepository _bankConnectionRepository;
     private readonly IBankSyncJobService _bankSyncJobService;
+    private readonly IAccountAccessService _accountAccessService;
     private readonly IApplicationLogger<SyncBankConnectionCommandHandler> _logger;
 
     public SyncBankConnectionCommandHandler(
         IBankConnectionRepository bankConnectionRepository,
         IBankSyncJobService bankSyncJobService,
+        IAccountAccessService accountAccessService,
         IApplicationLogger<SyncBankConnectionCommandHandler> logger)
     {
         _bankConnectionRepository = bankConnectionRepository ?? throw new ArgumentNullException(nameof(bankConnectionRepository));
         _bankSyncJobService = bankSyncJobService ?? throw new ArgumentNullException(nameof(bankSyncJobService));
+        _accountAccessService = accountAccessService ?? throw new ArgumentNullException(nameof(accountAccessService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -47,7 +50,8 @@ public class SyncBankConnectionCommandHandler : IRequestHandler<SyncBankConnecti
             throw new ArgumentException($"Bank connection {request.BankConnectionId} not found");
         }
 
-        if (connection.UserId != request.UserId)
+        if (connection.UserId != request.UserId ||
+            !await _accountAccessService.CanModifyAccountAsync(request.UserId, connection.AccountId))
         {
             _logger.LogWarning(
                 "User {UserId} does not own bank connection {ConnectionId} (owned by {OwnerId})",
@@ -64,6 +68,7 @@ public class SyncBankConnectionCommandHandler : IRequestHandler<SyncBankConnecti
             throw new InvalidOperationException("Bank connection is not active. Please reconnect.");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var accepted = _bankSyncJobService.EnqueueConnectionSync(
             request.UserId,
             request.BankConnectionId);

@@ -1,3 +1,4 @@
+using MyMascada.Application.Features.Accounts.Queries;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Application.Features.Transactions.DTOs;
 using MyMascada.Domain.Entities;
@@ -17,11 +18,11 @@ public interface ITransactionRepository
     /// ApplicationDbContext), which also applies to Include. Used by the transaction
     /// detail read path and the split write path.
     /// </summary>
-    Task<Transaction?> GetByIdWithSplitsAsync(int id, Guid userId);
+    Task<Transaction?> GetByIdWithSplitsAsync(int id, Guid userId, CancellationToken cancellationToken = default);
     Task<IEnumerable<Transaction>> GetByAccountIdAsync(int accountId, Guid userId);
     Task<bool> HasTransactionsAsync(int accountId, Guid userId);
     Task<IEnumerable<Transaction>> GetByCategoryIdAsync(int categoryId, Guid userId);
-    Task<(IEnumerable<Transaction> transactions, int totalCount)> GetFilteredAsync(GetTransactionsQuery query);
+    Task<(IEnumerable<Transaction> transactions, int totalCount)> GetFilteredAsync(GetTransactionsQuery query, CancellationToken cancellationToken = default);
     Task<TransactionSummaryDto> GetSummaryAsync(GetTransactionsQuery query);
     Task<Transaction> AddAsync(Transaction transaction);
     Task UpdateAsync(Transaction transaction);
@@ -38,6 +39,15 @@ public interface ITransactionRepository
     Task<IEnumerable<Transaction>> GetRecentAsync(Guid userId, int count = 5);
     Task<IEnumerable<Transaction>> GetByDateRangeAsync(Guid userId, int accountId, DateTime startDate, DateTime endDate, bool excludeReconciled = false);
     Task<IEnumerable<Transaction>> GetByDateRangeAsync(Guid userId, DateTime startDate, DateTime endDate);
+    Task<IReadOnlyList<Transaction>> GetReportTransactionsAsync(
+        Guid userId,
+        DateTime startDate,
+        DateTime endDate,
+        string currency,
+        CancellationToken cancellationToken,
+        bool expensesOnly = false,
+        bool categorizedOnly = false,
+        IReadOnlyCollection<int>? categoryIds = null);
     Task<IEnumerable<Transaction>> GetTransactionsByDateRangeAsync(int accountId, DateTime startDate, DateTime endDate, Guid userId);
     Task<int> GetCountByUserIdAsync(Guid userId);
     Task<IEnumerable<Transaction>> GetUnreviewedAsync(Guid userId);
@@ -63,7 +73,7 @@ public interface ITransactionRepository
     Task<Dictionary<string, int>> GetAutoCategorizationCountsByMethodAsync(
         Guid userId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default);
 
-    Task SaveChangesAsync();
+    Task SaveChangesAsync(CancellationToken cancellationToken = default);
     
     // Data integrity methods
     Task<IEnumerable<Transaction>> GetOrphanedTransactionsAsync(Guid userId);
@@ -108,10 +118,12 @@ public interface ITransactionRepository
 
 public interface IAccountRepository
 {
+    Task<IReadOnlyList<AccountOverview>> GetOverviewsAsync(
+        Guid userId, int skip, int take, int? accountId, CancellationToken cancellationToken);
     Task<Account?> GetByIdAsync(int id, Guid userId);
     Task<IEnumerable<Account>> GetByUserIdAsync(Guid userId);
     Task<Account> AddAsync(Account account);
-    Task UpdateAsync(Account account);
+    Task UpdateAsync(Account account, CancellationToken cancellationToken = default);
     Task DeleteAsync(Account account);
     Task<bool> ExistsAsync(int id, Guid userId);
     
@@ -120,10 +132,15 @@ public interface IAccountRepository
     Task<IEnumerable<Account>> GetSoftDeletedAccountsWithTransactionsAsync(Guid userId);
     Task RestoreAccountAsync(int accountId, Guid userId);
     Task<Account?> GetByIdIncludingDeletedAsync(int id, Guid userId);
+
+    /// <summary>Returns at most two distinct currency codes, enough to identify multi-currency accounts.</summary>
+    Task<IReadOnlyList<string>> GetAccessibleCurrenciesAsync(Guid userId, CancellationToken cancellationToken);
 }
 
 public interface ICategoryRepository
 {
+    Task<IReadOnlyList<Category>> GetPageAsync(
+        Guid userId, bool includeSystem, bool includeInactive, int skip, int take, CancellationToken cancellationToken);
     Task<Category?> GetByIdAsync(int id);
     Task<IEnumerable<Category>> GetByUserIdAsync(Guid userId);
     Task<IEnumerable<Category>> GetSystemCategoriesAsync();

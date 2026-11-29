@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using MyMascada.Application.Common.Interfaces;
+using MyMascada.Application.Features.Accounts.Queries;
 using MyMascada.Domain.Entities;
+using MyMascada.Domain.Enums;
 using MyMascada.Infrastructure.Data;
 
 namespace MyMascada.Infrastructure.Repositories;
@@ -14,6 +16,30 @@ public class AccountRepository : IAccountRepository
     {
         _context = context;
         _accountAccess = accountAccess;
+    }
+
+    public async Task<IReadOnlyList<AccountOverview>> GetOverviewsAsync(
+        Guid userId, int skip, int take, int? accountId, CancellationToken cancellationToken)
+    {
+        var accessibleIds = await _accountAccess.GetAccessibleAccountIdsAsync(userId);
+        return await _context.Accounts
+            .AsNoTracking()
+            .Where(a => accessibleIds.Contains(a.Id) && (accountId == null || a.Id == accountId))
+            .OrderBy(a => a.Id)
+            .Skip(skip)
+            .Take(take)
+            .Select(a => new AccountOverview(
+                a.Id, a.Name, a.Type, a.Currency, a.Institution, a.IsActive, a.UserId == userId,
+                a.UserId == userId
+                    ? null
+                    : a.Shares.Where(s => s.SharedWithUserId == userId && s.Status == AccountShareStatus.Accepted)
+                        .OrderByDescending(s => s.Role)
+                        .Select(s => (AccountShareRole?)s.Role)
+                        .FirstOrDefault(),
+                a.CurrentBalance + a.Transactions.Where(t => t.Status != TransactionStatus.Cancelled)
+                    .Sum(t => (decimal?)t.Amount).GetValueOrDefault(),
+                a.BankConnection != null && a.BankConnection.UserId == userId ? a.BankConnection.LastSyncAt : null))
+            .ToListAsync(cancellationToken);
     }
 
     public async Task<Account?> GetByIdAsync(int id, Guid userId)
@@ -42,10 +68,12 @@ public class AccountRepository : IAccountRepository
         return account;
     }
 
-    public async Task UpdateAsync(Account account)
+    public async Task UpdateAsync(Account account, CancellationToken cancellationToken = default)
     {
-        _context.Accounts.Update(account);
-        await _context.SaveChangesAsync();
+        if (_context.Entry(account).State == EntityState.Detached)
+            _context.Accounts.Update(account);
+
+        await _context.SaveChangesAsync(cancellationToken);
     }
 
     public async Task DeleteAsync(Account account)
@@ -59,6 +87,19 @@ public class AccountRepository : IAccountRepository
     public async Task<bool> ExistsAsync(int id, Guid userId)
     {
         return await _accountAccess.CanAccessAccountAsync(userId, id);
+    }
+
+    public async Task<IReadOnlyList<string>> GetAccessibleCurrenciesAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var accessibleIds = await _accountAccess.GetAccessibleAccountIdsAsync(userId);
+        return await _context.Accounts
+            .Where(account => accessibleIds.Contains(account.Id) && !account.IsDeleted)
+            .Select(account => account.Currency.ToUpper())
+            .Distinct()
+            .OrderBy(currency => currency)
+            .Take(2)
+            .ToListAsync(cancellationToken);
     }
 
     // Data integrity methods - owner-only operations

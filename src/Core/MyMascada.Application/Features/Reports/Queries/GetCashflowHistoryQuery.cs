@@ -10,6 +10,7 @@ public class GetCashflowHistoryQuery : IRequest<CashflowHistoryDto>
 {
     public Guid UserId { get; set; }
     public int Months { get; set; } = 7;
+    public string? Currency { get; set; }
 }
 
 public class GetCashflowHistoryQueryHandler : IRequestHandler<GetCashflowHistoryQuery, CashflowHistoryDto>
@@ -33,8 +34,10 @@ public class GetCashflowHistoryQueryHandler : IRequestHandler<GetCashflowHistory
             .AddMonths(1).AddTicks(-1);
 
         // Single DB query for the entire range
-        var transactions = (await _transactionRepository.GetByDateRangeAsync(
-            request.UserId, rangeStartDate, rangeEndDate)).ToList();
+        var transactions = request.Currency is { } currency
+            ? await _transactionRepository.GetReportTransactionsAsync(
+                request.UserId, rangeStartDate, rangeEndDate, currency, cancellationToken)
+            : await _transactionRepository.GetByDateRangeAsync(request.UserId, rangeStartDate, rangeEndDate);
 
         // Group by year, month and calculate income/expenses (excluding transfers)
         var grouped = transactions

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace MyMascada.Application.Features.Goals.DTOs;
 
 public class GoalSummaryDto
@@ -14,6 +16,10 @@ public class GoalSummaryDto
     public DateTime? Deadline { get; set; }
     public int? DaysRemaining { get; set; }
     public string? LinkedAccountName { get; set; }
+    [JsonIgnore]
+    public string? LinkedAccountCurrency { get; set; }
+    [JsonIgnore]
+    public bool ProgressAvailable { get; set; } = true;
     public bool IsPinned { get; set; }
     public string TrackingState { get; set; } = string.Empty;
     public string JourneyStage { get; set; } = string.Empty;
@@ -38,6 +44,10 @@ public class GoalDetailDto
     public int? DaysRemaining { get; set; }
     public string? LinkedAccountName { get; set; }
     public int? LinkedAccountId { get; set; }
+    [JsonIgnore]
+    public string? LinkedAccountCurrency { get; set; }
+    [JsonIgnore]
+    public bool ProgressAvailable { get; set; } = true;
     public int DisplayOrder { get; set; }
     public bool IsPinned { get; set; }
     public DateTime CreatedAt { get; set; }

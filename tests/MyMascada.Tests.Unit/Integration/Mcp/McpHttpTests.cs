@@ -1,0 +1,512 @@
+using System.Collections.Concurrent;
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using MediatR;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Tokens;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using NSubstitute;
+using MyMascada.Application.Common.Interfaces;
+using MyMascada.Application.Features.BankConnections.DTOs;
+using MyMascada.Application.Features.Categorization.Services;
+using MyMascada.Application.Features.Transactions.DTOs;
+using MyMascada.Application.Features.Transactions.Queries;
+using MyMascada.Domain.Entities;
+using MyMascada.Domain.Enums;
+using MyMascada.Infrastructure.Data;
+using MyMascada.Infrastructure.Repositories;
+using MyMascada.Infrastructure.Services;
+using MyMascada.Infrastructure.Services.Logging;
+using MyMascada.WebAPI.Extensions;
+using MyMascada.WebAPI.Services;
+using Xunit;
+
+namespace MyMascada.Tests.Unit.Integration.Mcp;
+
+public sealed class McpHttpTests : IAsyncLifetime
+{
+    private const string Issuer = "mymascada-mcp-test";
+    private const string Audience = "mymascada-mcp-test-api";
+    private const string UnexpectedDetails = "private failure from test dependency";
+    private readonly string _key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private readonly Guid _owner = Guid.NewGuid();
+    private readonly Guid _viewer = Guid.NewGuid();
+    private readonly Guid _manager = Guid.NewGuid();
+    private readonly Guid _outsider = Guid.NewGuid();
+    private readonly FakeBankSyncJobs _jobs = new();
+    private readonly RequestProbe _probe = new();
+    private WebApplication _host = null!;
+    private TestServer _server = null!;
+    private int _accountId;
+    private int _otherAccountId;
+    private int _categoryId;
+    private int _managerCategoryId;
+    private int _transactionId;
+    private int _transferId;
+    private int _foreignTransactionId;
+    private int _connectionId;
+
+    public async Task InitializeAsync()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Jwt:Key"] = _key, ["Jwt:Issuer"] = Issuer, ["Jwt:Audience"] = Audience
+        }).Build();
+        var database = Guid.NewGuid().ToString("N");
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseTestServer();
+        var services = builder.Services;
+        services.AddRouting();
+        services.AddHttpContextAccessor();
+        services.AddLocalization(options => options.ResourcesPath = "Resources");
+        services.AddLocalizationServices();
+        services.AddJwtAuthentication(config);
+        services.AddRateLimitingConfiguration(config);
+        services.AddMyMascadaMcp();
+        services.AddDbContext<ApplicationDbContext>(options => options.UseInMemoryDatabase(database)
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
+        services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<ICurrentUserService, CurrentUserService>();
+        services.AddScoped<IAccountAccessService, AccountAccessService>();
+        services.AddScoped<IAccountRepository, AccountRepository>();
+        services.AddScoped<ITransactionQueryService, TransactionQueryService>();
+        services.AddScoped<ITransactionRepository, TransactionRepository>();
+        services.AddScoped<ICategoryRepository, CategoryRepository>();
+        services.AddScoped<ICategorizationRuleRepository, CategorizationRuleRepository>();
+        services.AddScoped<ICategorizationHistoryRepository, CategorizationHistoryRepository>();
+        services.AddScoped<ICategorizationHistoryService, CategorizationHistoryService>();
+        services.AddScoped<IBankConnectionRepository, BankConnectionRepository>();
+        services.AddScoped<IBankSyncLogRepository, BankSyncLogRepository>();
+        services.AddScoped(typeof(IApplicationLogger<>), typeof(ApplicationLoggerAdapter<>));
+        services.AddSingleton<IBankSyncJobService>(_jobs);
+        services.AddSingleton(Substitute.For<IBankProviderFactory>());
+        services.AddSingleton(_probe);
+
+        services.AddMediatR(cfg => cfg.RegisterServicesFromAssembly(typeof(GetTransactionsQuery).Assembly));
+        services.AddScoped<IPipelineBehavior<GetTransactionsQuery, TransactionListResponse>, ProbeBehaviour>();
+
+        _host = builder.Build();
+        _host.UseRequestLocalization();
+        _host.UseRouting();
+        _host.UseMyMascadaMcpRequestControls();
+        _host.UseAuthentication();
+        _host.UseAuthorization();
+        _host.UseRateLimiter();
+        _host.MapMyMascadaMcp();
+        await _host.StartAsync();
+        _server = _host.GetTestServer();
+
+        await using var scope = _server.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var owned = new Account { UserId = _owner, Name = "Fixture checking", Currency = "NZD", Type = AccountType.Checking };
+        var other = new Account { UserId = _outsider, Name = "Foreign savings", Currency = "USD", Type = AccountType.Savings };
+        var category = new Category { UserId = _owner, Name = "Fixture category" };
+        var managerCategory = new Category { UserId = _manager, Name = "Manager category" };
+        db.AddRange(owned, other, category, managerCategory);
+        await db.SaveChangesAsync();
+
+        db.AddRange(
+            new AccountShare { AccountId = owned.Id, SharedByUserId = _owner, SharedWithUserId = _viewer,
+                Role = AccountShareRole.Viewer, Status = AccountShareStatus.Accepted },
+            new AccountShare { AccountId = owned.Id, SharedByUserId = _owner, SharedWithUserId = _manager,
+                Role = AccountShareRole.Manager, Status = AccountShareStatus.Accepted });
+        var transaction = new Transaction { AccountId = owned.Id, Amount = -32m, Description = "Fixture grocer",
+            TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense, ExternalId = "private fixture id" };
+        var another = new Transaction { AccountId = owned.Id, Amount = -44m, Description = "Fixture grocer second",
+            TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Expense };
+        var transfer = new Transaction { AccountId = owned.Id, Amount = -12m, Description = "Fixture transfer",
+            TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.TransferComponent, TransferId = Guid.NewGuid() };
+        var foreign = new Transaction { AccountId = other.Id, Amount = -90m, Description = "Fixture grocer",
+            TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense };
+        var connection = new BankConnection { UserId = _owner, AccountId = owned.Id, ProviderId = "fixture",
+            ExternalAccountId = "private fixture account", EncryptedSettings = "private fixture settings",
+            LastSyncError = UnexpectedDetails, LastSyncAt = DateTime.UtcNow.AddDays(-1) };
+        db.AddRange(transaction, another, transfer, foreign, connection);
+        await db.SaveChangesAsync();
+
+        _accountId = owned.Id;
+        _otherAccountId = other.Id;
+        _categoryId = category.Id;
+        _managerCategoryId = managerCategory.Id;
+        _transactionId = transaction.Id;
+        _transferId = transfer.Id;
+        _foreignTransactionId = foreign.Id;
+        _connectionId = connection.Id;
+    }
+
+    [Fact]
+    public async Task SdkDiscoversToolsAndSearchesOnlyAccessibleTransactions()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var tools = await client.ListToolsAsync();
+        Assert.Contains(tools, t => t.Name == "list_transactions" && t.ProtocolTool.Annotations?.ReadOnlyHint is true);
+        Assert.Contains(tools, t => t.Name == "sync_bank_connection" && t.ProtocolTool.Annotations?.OpenWorldHint is true);
+        foreach (var tool in tools)
+            Assert.DoesNotContain("userId", tool.JsonSchema.GetRawText(), StringComparison.OrdinalIgnoreCase);
+
+        var accounts = Success(await client.CallToolAsync("list_accounts"));
+        Assert.Equal(_accountId, accounts.GetProperty("items").EnumerateArray().Single().GetProperty("id").GetInt32());
+
+        var page = Success(await client.CallToolAsync("list_transactions", new Dictionary<string, object?>
+        {
+            ["searchTerm"] = "grocer", ["pageSize"] = 1, ["isReviewed"] = false,
+            ["startDate"] = DateTimeOffset.UtcNow.AddDays(-3), ["minAmount"] = -50m, ["maxAmount"] = -30m
+        }));
+        Assert.Equal(2, page.GetProperty("totalCount").GetInt32());
+        Assert.True(page.GetProperty("hasNextPage").GetBoolean());
+        var row = page.GetProperty("items").EnumerateArray().Single();
+        Assert.Equal(_transactionId, row.GetProperty("id").GetInt32());
+        Assert.Equal(-32m, row.GetProperty("amount").GetDecimal());
+        Assert.Equal("NZD", row.GetProperty("currency").GetString());
+        Assert.DoesNotContain("private fixture id", row.GetRawText());
+
+        var transfers = Success(await client.CallToolAsync("list_transactions", Args(("onlyTransfers", true))));
+        Assert.Equal(_transferId, transfers.GetProperty("items")[0].GetProperty("id").GetInt32());
+        Error(await client.CallToolAsync("get_account", Args(("accountId", _otherAccountId))), "notFound");
+        Error(await client.CallToolAsync("get_transaction", Args(("transactionId", _foreignTransactionId))), "notFound");
+    }
+
+    [Fact]
+    public async Task RejectsMissingInvalidExpiredAndMalformedIdentityTokensAndForeignOrigin()
+    {
+        foreach (var (token, status) in new[]
+        {
+            ((string?)null, HttpStatusCode.Unauthorized),
+            ("not-a-jwt", HttpStatusCode.Unauthorized),
+            (Token(_owner.ToString(), DateTime.UtcNow.AddSeconds(-10)), HttpStatusCode.Forbidden),
+            (Token("invalid-guid"), HttpStatusCode.Forbidden)
+        })
+        {
+            using var response = await PostDiscoveryAsync(token);
+            Assert.Equal(status, response.StatusCode);
+        }
+
+        using var originDenied = await PostDiscoveryAsync(Token(_owner.ToString()), "https://untrusted.example");
+        Assert.Equal(HttpStatusCode.Forbidden, originDenied.StatusCode);
+    }
+
+    [Fact]
+    public async Task CategorizationKeepsReviewStateAndReportsPartialResults()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var batch = Success(await client.CallToolAsync("categorize_transactions", Args(
+            ("categoryId", _categoryId), ("transactionIds", new[] { _transactionId, _transferId, _foreignTransactionId }))));
+        Assert.False(batch.GetProperty("success").GetBoolean());
+        Assert.Equal(1, batch.GetProperty("transactionsUpdated").GetInt32());
+        Assert.Equal(new[] { "notFound", "transferExcluded" }, batch.GetProperty("issues").EnumerateArray()
+            .Select(issue => issue.GetProperty("code").GetString()).OrderBy(code => code).ToArray());
+
+        var read = Success(await client.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
+        Assert.Equal(_categoryId, read.GetProperty("categoryId").GetInt32());
+        Assert.False(read.GetProperty("isReviewed").GetBoolean());
+
+        var review = Success(await client.CallToolAsync("review_transactions", Args(
+            ("transactionIds", new[] { _transactionId, _foreignTransactionId }))));
+        Assert.False(review.GetProperty("success").GetBoolean());
+        Assert.Equal(1, review.GetProperty("reviewedCount").GetInt32());
+
+        await using var scope = _server.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.True((await db.Transactions.FindAsync(_transactionId))!.IsReviewed);
+        Assert.Null((await db.Transactions.FindAsync(_transferId))!.CategoryId);
+        Assert.Null((await db.Transactions.FindAsync(_foreignTransactionId))!.CategoryId);
+    }
+
+    [Fact]
+    public async Task SharingPreservesViewerAndManagerPermissions()
+    {
+        using var viewerHttp = CreateHttp(_viewer);
+        using var managerHttp = CreateHttp(_manager);
+        await using var viewer = await ConnectAsync(viewerHttp);
+        await using var manager = await ConnectAsync(managerHttp);
+        var account = Success(await viewer.CallToolAsync("get_account", Args(("accountId", _accountId))));
+        Assert.False(account.GetProperty("isOwner").GetBoolean());
+        Assert.True(!account.TryGetProperty("lastSuccessfulBankSyncUtc", out var freshness) ||
+            freshness.ValueKind == JsonValueKind.Null);
+
+        Success(await viewer.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
+        var viewerCategory = Success(await viewer.CallToolAsync("create_category", Args(
+            ("category", new { name = "Viewer category" }))));
+        Error(await viewer.CallToolAsync("categorize_transactions", Args(
+            ("categoryId", viewerCategory.GetProperty("id").GetInt32()),
+            ("transactionIds", new[] { _transactionId }))), "notFound");
+        var viewerReview = Success(await viewer.CallToolAsync("review_transactions", Args(("transactionIds", new[] { _transactionId }))));
+        Assert.Equal(0, viewerReview.GetProperty("reviewedCount").GetInt32());
+
+        var managerUpdate = Success(await manager.CallToolAsync("categorize_transactions", Args(
+            ("categoryId", _managerCategoryId), ("transactionIds", new[] { _transactionId }))));
+        Assert.Equal(1, managerUpdate.GetProperty("transactionsUpdated").GetInt32());
+    }
+
+    [Fact]
+    public async Task MetadataAndSplitsPreserveAccountBalanceAndTransactionAmount()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var managerHttp = CreateHttp(_manager);
+        await using var manager = await ConnectAsync(managerHttp);
+        var accountArgs = Args(("accountId", _accountId));
+        var original = Success(await client.CallToolAsync("get_account", accountArgs));
+        var editAccount = Args(("accountId", _accountId), ("name", "Renamed fixture"));
+        Error(await manager.CallToolAsync("update_account_metadata", editAccount), "notFound");
+        var renamed = Success(await client.CallToolAsync("update_account_metadata", editAccount));
+        Assert.Equal("Renamed fixture", renamed.GetProperty("name").GetString());
+        Assert.Equal(original.GetProperty("ledgerBalance").GetDecimal(), renamed.GetProperty("ledgerBalance").GetDecimal());
+
+        var manual = Success(await manager.CallToolAsync("update_manual_transaction_metadata",
+            Args(("transactionId", _transactionId), ("notes", "Edited on a shared account"))));
+        Assert.Equal("Edited on a shared account", manual.GetProperty("notes").GetString());
+        Assert.Equal(-32m, manual.GetProperty("amount").GetDecimal());
+
+        var splits = new[] { new { categoryId = _categoryId, amount = -15m },
+            new { categoryId = _categoryId, amount = -17m } };
+        Error(await client.CallToolAsync("replace_transaction_splits", Args(("transactionId", _transferId), ("splits", splits))),
+            "invalidInput");
+        var split = Success(await client.CallToolAsync("replace_transaction_splits",
+            Args(("transactionId", _transactionId), ("splits", splits))));
+        Assert.Equal(2, split.GetProperty("splits").GetArrayLength());
+        Assert.Equal(-32m, split.GetProperty("amount").GetDecimal());
+        Assert.False(split.GetProperty("isReviewed").GetBoolean());
+
+        var persisted = Success(await client.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
+        Assert.Equal(2, persisted.GetProperty("splits").GetArrayLength());
+        var finalBalance = Success(await client.CallToolAsync("get_account", accountArgs)).GetProperty("ledgerBalance").GetDecimal();
+        Assert.Equal(original.GetProperty("ledgerBalance").GetDecimal(), finalBalance);
+    }
+
+    [Fact]
+    public async Task CreatesUpdatesAndPreviewsPersonalRulesWithoutAssigningTransactions()
+    {
+        using var http = CreateHttp(_owner);
+        http.DefaultRequestHeaders.AcceptLanguage.ParseAdd("pt-BR");
+        await using var client = await ConnectAsync(http);
+        var rule = new
+        {
+            name = "Grocer draft",
+            categoryId = _categoryId,
+            conditions = new[]
+            {
+                new { field = (int)RuleConditionField.Description, @operator = (int)RuleConditionOperator.Regex,
+                    value = "^FIXTURE GROCER", isCaseSensitive = false },
+                new { field = (int)RuleConditionField.Amount, @operator = (int)RuleConditionOperator.GreaterThan,
+                    value = "31.50", isCaseSensitive = false }
+            }
+        };
+        var preview = Success(await client.CallToolAsync("test_rule", Args(("draft", rule))));
+        Assert.Equal(2, preview.GetProperty("returnedMatches").GetInt32());
+
+        var created = Success(await client.CallToolAsync("create_rule", Args(("rule", rule))));
+        var ruleId = created.GetProperty("id").GetInt32();
+        Assert.False(created.GetProperty("isActive").GetBoolean());
+
+        var updated = Success(await client.CallToolAsync("update_rule", Args(("ruleId", ruleId), ("rule", new
+        {
+            name = "Grocer enabled",
+            categoryId = _categoryId,
+            pattern = "grocer",
+            isActive = true
+        }))));
+        Assert.True(updated.GetProperty("isActive").GetBoolean());
+        var read = Success(await client.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
+        Assert.True(!read.TryGetProperty("categoryId", out var categoryId) || categoryId.ValueKind == JsonValueKind.Null);
+
+        using var foreignHttp = CreateHttp(_outsider);
+        await using var foreign = await ConnectAsync(foreignHttp);
+        Error(await foreign.CallToolAsync("test_rule", Args(("ruleId", ruleId))), "notFound");
+    }
+
+    [Fact]
+    public async Task ValidatesFiltersAndSanitizesFailures()
+    {
+        using var http = CreateHttp(_owner);
+        http.DefaultRequestHeaders.AcceptLanguage.ParseAdd("pt-BR");
+        await using var client = await ConnectAsync(http);
+        var invalidPage = Error(await client.CallToolAsync("list_transactions", Args(("pageSize", 101))), "pageSize");
+        Assert.Contains("limite", invalidPage.GetProperty("message").GetString()!);
+        Error(await client.CallToolAsync("list_transactions", Args(("page", -1))), "page");
+        Error(await client.CallToolAsync("list_transactions", Args(
+            ("startDate", "2026-11-03T00:00:00Z"), ("endDate", "2026-11-01T00:00:00Z"))), "dateRange");
+        var failure = await client.CallToolAsync("list_transactions", Args(("searchTerm", "test failure")));
+        Error(failure, "operationFailed");
+        Assert.DoesNotContain(UnexpectedDetails, JsonSerializer.Serialize(failure));
+    }
+
+    [Fact]
+    public async Task SdkCallCancellationReachesTheApplicationHandler()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var pending = client.CallToolAsync("list_transactions", Args(("searchTerm", "test cancellation")),
+            cancellationToken: cancellation.Token).AsTask();
+        await _probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        await _probe.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task BankSyncIsQueuedAndOnlyTheOwnerCanPollCompletionOrFailure()
+    {
+        using var http = CreateHttp(_owner);
+        using var otherHttp = CreateHttp(_viewer);
+        await using var client = await ConnectAsync(http);
+        await using var other = await ConnectAsync(otherHttp);
+
+        var bank = await client.CallToolAsync("get_bank_connection", Args(("connectionId", _connectionId)));
+        Success(bank);
+        Assert.DoesNotContain("private fixture", JsonSerializer.Serialize(bank));
+        Assert.DoesNotContain(UnexpectedDetails, JsonSerializer.Serialize(bank));
+        Error(await other.CallToolAsync("sync_bank_connection", Args(("connectionId", _connectionId))), "notFound");
+
+        var accepted = Success(await client.CallToolAsync("sync_bank_connection", Args(("connectionId", _connectionId))));
+        Assert.Equal("queued", accepted.GetProperty("status").GetString());
+        var jobId = accepted.GetProperty("jobId").GetString()!;
+        var poll = Args(("jobId", jobId));
+        Assert.Equal("queued", Success(await client.CallToolAsync("get_sync_job_status", poll)).GetProperty("status").GetString());
+        Error(await other.CallToolAsync("get_sync_job_status", poll), "notFound");
+
+        _jobs.Finish(jobId, successful: true);
+        var succeeded = Success(await client.CallToolAsync("get_sync_job_status", poll));
+        Assert.Equal("succeeded", succeeded.GetProperty("status").GetString());
+        Assert.Equal(2, succeeded.GetProperty("transactionsImported").GetInt32());
+
+        var next = Success(await client.CallToolAsync("sync_bank_connection", Args(("connectionId", _connectionId))));
+        var failedJobId = next.GetProperty("jobId").GetString()!;
+        _jobs.Finish(failedJobId, successful: false);
+        var failure = await client.CallToolAsync("get_sync_job_status", Args(("jobId", failedJobId)));
+        Assert.Equal("failed", Success(failure).GetProperty("status").GetString());
+        Assert.DoesNotContain(UnexpectedDetails, JsonSerializer.Serialize(failure));
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (_host is not null)
+            await _host.DisposeAsync();
+    }
+
+    private HttpClient CreateHttp(Guid userId)
+    {
+        var http = _server.CreateClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token(userId.ToString()));
+        return http;
+    }
+
+    private async Task<HttpResponseMessage> PostDiscoveryAsync(string? token, string? origin = null)
+    {
+        using var http = _server.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp");
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (origin is not null)
+            request.Headers.Add("Origin", origin);
+        request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+        request.Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""",
+            Encoding.UTF8, "application/json");
+        return await http.SendAsync(request);
+    }
+
+    private string Token(string subject, DateTime? expiry = null)
+    {
+        var token = new JwtSecurityToken(Issuer, Audience, [new Claim(ClaimTypes.NameIdentifier, subject)],
+            DateTime.UtcNow.AddMinutes(-5), expiry ?? DateTime.UtcNow.AddMinutes(5),
+            new SigningCredentials(new SymmetricSecurityKey(Encoding.ASCII.GetBytes(_key)), SecurityAlgorithms.HmacSha256));
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static Task<McpClient> ConnectAsync(HttpClient http) => McpClient.CreateAsync(new HttpClientTransport(
+        new HttpClientTransportOptions { Endpoint = new Uri(http.BaseAddress!, "/mcp"),
+            TransportMode = HttpTransportMode.StreamableHttp }, http));
+
+    private static Dictionary<string, object?> Args(params (string Key, object? Value)[] args) =>
+        args.ToDictionary(arg => arg.Key, arg => arg.Value);
+
+    private static JsonElement Success(CallToolResult result)
+    {
+        Assert.False(result.IsError is true, JsonSerializer.Serialize(result));
+        Assert.True(result.StructuredContent.HasValue);
+        return result.StructuredContent.Value;
+    }
+
+    private static JsonElement Error(CallToolResult result, string code)
+    {
+        Assert.True(result.IsError, JsonSerializer.Serialize(result));
+        Assert.True(result.StructuredContent.HasValue);
+        var content = result.StructuredContent.Value;
+        Assert.Equal(code, content.GetProperty("code").GetString());
+        return content;
+    }
+
+    private sealed class RequestProbe
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class ProbeBehaviour(RequestProbe probe) : IPipelineBehavior<GetTransactionsQuery, TransactionListResponse>
+    {
+        public async Task<TransactionListResponse> Handle(GetTransactionsQuery request,
+            RequestHandlerDelegate<TransactionListResponse> next, CancellationToken cancellationToken)
+        {
+            if (request.SearchTerm == "test failure")
+                throw new HttpRequestException(UnexpectedDetails);
+
+            if (request.SearchTerm == "test cancellation")
+            {
+                probe.Started.TrySetResult();
+                using var registration = cancellationToken.Register(() => probe.Canceled.TrySetResult());
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return await next(cancellationToken);
+        }
+    }
+
+    private sealed class FakeBankSyncJobs : IBankSyncJobService
+    {
+        private readonly ConcurrentDictionary<string, (Guid UserId, BankSyncJobStatusDto Status)> _status = new();
+
+        public BankSyncJobAcceptedDto EnqueueConnectionSync(Guid userId, int connectionId) =>
+            Enqueue(userId, [connectionId], "connection");
+
+        public BankSyncJobAcceptedDto EnqueueAllConnectionsSync(Guid userId, IReadOnlyCollection<int> connectionIds) =>
+            Enqueue(userId, connectionIds.ToArray(), "all");
+
+        private BankSyncJobAcceptedDto Enqueue(Guid userId, int[] connections, string scope)
+        {
+            var job = new BankSyncJobAcceptedDto { JobId = Guid.NewGuid().ToString("N"), Scope = scope,
+                StartedAt = DateTime.UtcNow, ConnectionIds = connections, TotalConnections = connections.Length };
+            _status[job.JobId] = (userId, new BankSyncJobStatusDto { JobId = job.JobId, Scope = job.Scope,
+                StartedAt = job.StartedAt, ConnectionIds = connections, TotalConnections = connections.Length });
+            return job;
+        }
+
+        public BankSyncJobStatusDto GetStatus(string jobId, Guid userId) =>
+            _status.TryGetValue(jobId, out var job) && job.UserId == userId
+                ? job.Status
+                : throw new ArgumentException("Missing isolated test job");
+
+        public void Finish(string jobId, bool successful)
+        {
+            var (owner, state) = _status[jobId];
+            _status[jobId] = (owner, state with { Status = successful ? "succeeded" : "failed",
+                CompletedAt = DateTime.UtcNow, CompletedConnections = 1, FailedConnections = successful ? 0 : 1,
+                TransactionsImported = successful ? 2 : 0, ErrorMessage = successful ? null : UnexpectedDetails });
+        }
+    }
+}

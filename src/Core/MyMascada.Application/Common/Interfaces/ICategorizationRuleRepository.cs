@@ -16,6 +16,8 @@ public interface ICategorizationRuleRepository
     /// Gets all rules for a user (including inactive ones)
     /// </summary>
     Task<IEnumerable<CategorizationRule>> GetAllRulesForUserAsync(Guid userId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CategorizationRule>> GetPageAsync(
+        Guid userId, bool includeInactive, int skip, int take, CancellationToken cancellationToken);
 
     /// <summary>
     /// Gets a specific rule by ID for a user

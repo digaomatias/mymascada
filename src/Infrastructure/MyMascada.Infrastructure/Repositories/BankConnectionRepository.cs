@@ -43,6 +43,20 @@ public class BankConnectionRepository : IBankConnectionRepository
             .ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<BankConnection>> GetByUserIdAsync(
+        Guid userId, int offset, int limit, CancellationToken cancellationToken)
+    {
+        return await _context.BankConnections
+            .AsNoTracking()
+            .Include(connection => connection.Account)
+            .Where(connection => connection.UserId == userId)
+            .OrderBy(connection => connection.Account.Name)
+            .ThenBy(connection => connection.Id)
+            .Skip(offset)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+
     /// <inheritdoc />
     public async Task<IEnumerable<BankConnection>> GetActiveByUserIdAsync(Guid userId, CancellationToken ct = default)
     {

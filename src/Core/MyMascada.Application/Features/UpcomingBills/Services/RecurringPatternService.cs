@@ -38,13 +38,15 @@ public class RecurringPatternService : IRecurringPatternService
     public async Task<UpcomingBillsResponse> GetUpcomingBillsAsync(
         Guid userId,
         int daysAhead = 7,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? currency = null)
     {
         var today = DateTime.UtcNow.Date;
         var endDate = today.AddDays(daysAhead);
 
         // Try to use persisted patterns first (if repository is available)
-        if (_patternRepository != null)
+        // Persisted patterns lack a currency field and may combine differently denominated payments.
+        if (currency is null && _patternRepository != null)
         {
             var persistedBills = await GetUpcomingBillsFromPersistedDataAsync(
                 userId, today, endDate, cancellationToken);
@@ -56,7 +58,7 @@ public class RecurringPatternService : IRecurringPatternService
         }
 
         // Fallback to on-demand calculation from transaction history
-        return await CalculateUpcomingBillsOnDemandAsync(userId, today, daysAhead);
+        return await CalculateUpcomingBillsOnDemandAsync(userId, today, daysAhead, currency, cancellationToken);
     }
 
     /// <summary>
@@ -117,17 +119,20 @@ public class RecurringPatternService : IRecurringPatternService
     private async Task<UpcomingBillsResponse> CalculateUpcomingBillsOnDemandAsync(
         Guid userId,
         DateTime today,
-        int daysAhead)
+        int daysAhead,
+        string? currency,
+        CancellationToken cancellationToken)
     {
         var startDate = today.AddMonths(-LookbackMonths);
 
         // Get expenses from last 6 months (negative amounts = expenses)
-        var transactions = await _transactionRepository.GetByDateRangeAsync(userId, startDate, today);
-        var expenses = transactions
-            .Where(t => t.Amount < 0 && !t.IsDeleted && t.TransferId == null)
-            .ToList();
+        var expenses = currency is null
+            ? (await _transactionRepository.GetByDateRangeAsync(userId, startDate, today))
+                .Where(t => t.Amount < 0 && !t.IsDeleted && t.TransferId == null).ToList()
+            : await _transactionRepository.GetReportTransactionsAsync(
+                userId, startDate, today, currency, cancellationToken, expensesOnly: true);
 
-        if (!expenses.Any())
+        if (expenses.Count == 0)
         {
             return new UpcomingBillsResponse
             {
@@ -145,6 +150,7 @@ public class RecurringPatternService : IRecurringPatternService
 
         foreach (var group in groupedTransactions)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (group.Value.Count < MinOccurrencesForPattern)
                 continue;
 
@@ -169,7 +175,7 @@ public class RecurringPatternService : IRecurringPatternService
         };
     }
 
-    private Dictionary<string, List<Transaction>> GroupByNormalizedDescription(List<Transaction> transactions)
+    private Dictionary<string, List<Transaction>> GroupByNormalizedDescription(IEnumerable<Transaction> transactions)
     {
         var groups = new Dictionary<string, List<Transaction>>();
 
