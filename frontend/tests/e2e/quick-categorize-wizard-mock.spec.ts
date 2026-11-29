@@ -12,7 +12,9 @@ import { test, expect, Page } from '@playwright/test';
  * All backend calls are mocked so the test is hermetic and runs quickly.
  */
 
-const AUTH_TOKEN = 'quick-cat-mock-token';
+const fixtureExpiry = Math.floor(Date.now() / 1000) + 600;
+const fixturePayload = Buffer.from(JSON.stringify({ exp: fixtureExpiry })).toString('base64');
+const AUTH_TOKEN = `mock.${fixturePayload}.fixture`;
 
 // Three groups of uncategorized transactions, ordered by frequency.
 const MOCK_GROUPS = {
@@ -82,6 +84,23 @@ const MOCK_CATEGORIES = [
   { id: 2, name: 'Groceries', fullPath: 'Food > Groceries', parentId: null, type: 2 },
   { id: 3, name: 'Restaurants', fullPath: 'Food > Restaurants', parentId: null, type: 2 },
 ];
+
+async function selectCategory(page: Page, name: string, isMobile: boolean) {
+  const trigger = page.getByTestId('quick-categorize-category-select').getByRole('textbox');
+  await expect(trigger).toHaveJSProperty('readOnly', isMobile);
+
+  if (isMobile) {
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Select Category', exact: true });
+    await dialog.getByRole('textbox').fill(name);
+    await dialog.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    return;
+  }
+
+  await trigger.fill(name);
+  await page.getByRole('button', { name, exact: true }).click();
+}
 
 async function setupMocks(page: Page) {
   // Pre-seed auth token so the frontend skips the login redirect.
@@ -203,8 +222,8 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
     await setupMocks(page);
   });
 
-  test('loads groups and walks through the wizard', async ({ page }) => {
-    await page.goto('http://localhost:3000/transactions/quick-categorize');
+  test('loads groups and walks through the wizard', async ({ page, isMobile }) => {
+    await page.goto('/transactions/quick-categorize');
 
     // Wait for the first group card. The component loads both groups AND
     // categories in parallel before rendering.
@@ -212,13 +231,15 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
       timeout: 15000,
     });
 
+    await page.getByRole('dialog', { name: 'Cookie consent' }).getByRole('button', { name: 'Got it' }).click();
+
     // First group is the highest-frequency one
     await expect(page.getByTestId('quick-categorize-group-description')).toHaveText(
       'NETFLIX.COM',
     );
 
     // Pick a category
-    await page.getByTestId('quick-categorize-category-select').selectOption('1');
+    await selectCategory(page, 'Entertainment', isMobile);
 
     // Submit — should request bulk-categorize-group and advance
     const bulkCall = page.waitForRequest((req) =>
@@ -258,7 +279,7 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
     );
 
     // Categorize third group
-    await page.getByTestId('quick-categorize-category-select').selectOption('3');
+    await selectCategory(page, 'Restaurants', isMobile);
     await page.getByTestId('quick-categorize-submit').click();
 
     // All-done screen appears
@@ -280,7 +301,7 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
       }),
     );
 
-    await page.goto('http://localhost:3000/transactions/quick-categorize');
+    await page.goto('/transactions/quick-categorize');
 
     await expect(page.getByTestId('quick-categorize-empty-back')).toBeVisible({
       timeout: 15000,
