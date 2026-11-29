@@ -31,7 +31,8 @@ public class GetBudgetsQueryHandler : IRequestHandler<GetBudgetsQuery, IEnumerab
 
     public async Task<IEnumerable<BudgetSummaryDto>> Handle(GetBudgetsQuery request, CancellationToken cancellationToken)
     {
-        if (request.Limit is { } limit)
+        // The paged path filters in SQL; the current-period check is domain logic, so it uses the full path below.
+        if (request.Limit is { } limit && !request.OnlyCurrentPeriod)
         {
             var page = await _budgetRepository.GetBudgetPageAsync(request.UserId,
                 request.IncludeInactive, request.Offset, limit, cancellationToken);
@@ -79,8 +80,11 @@ public class GetBudgetsQueryHandler : IRequestHandler<GetBudgetsQuery, IEnumerab
         }
 
         // Sort by start date descending (most recent first), then by name
-        return summaries
+        IEnumerable<BudgetSummaryDto> ordered = summaries
             .OrderByDescending(b => b.StartDate)
             .ThenBy(b => b.Name);
+        if (request.Limit is { } pageLimit)
+            ordered = ordered.Skip(request.Offset).Take(pageLimit);
+        return ordered;
     }
 }

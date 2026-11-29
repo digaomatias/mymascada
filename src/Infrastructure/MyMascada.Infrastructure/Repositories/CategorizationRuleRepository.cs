@@ -191,7 +191,7 @@ public class CategorizationRuleRepository : ICategorizationRuleRepository
                 ? targetText.Equals(rule.Pattern) 
                 : targetText.Equals(rule.Pattern, StringComparison.OrdinalIgnoreCase),
             RuleType.Regex => RuleRegularExpression.IsMatch(targetText, rule.Pattern,
-                rule.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+                rule.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant),
             _ => false
         };
 
@@ -258,7 +258,7 @@ public class CategorizationRuleRepository : ICategorizationRuleRepository
                     RuleConditionOperator.GreaterThanOrEqual => decimal.TryParse(conditionValue, out var val5) && decimal.TryParse(condition.Value, out var val6) && val5 >= val6,
                     RuleConditionOperator.LessThanOrEqual => decimal.TryParse(conditionValue, out var val7) && decimal.TryParse(condition.Value, out var val8) && val7 <= val8,
                     RuleConditionOperator.Regex => RuleRegularExpression.IsMatch(conditionValue, condition.Value,
-                        condition.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+                        condition.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant),
                     _ => false
                 };
 

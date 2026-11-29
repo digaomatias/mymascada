@@ -49,7 +49,8 @@ public class UpdateGoalCommandHandler : IRequestHandler<UpdateGoalCommand, GoalD
 
         if (request.TargetAmount.HasValue && request.ExpectedTargetCurrency is { } currency)
         {
-            var account = goal.LinkedAccountId is { } accountId
+            var resultingAccountId = request.LinkedAccountId ?? (request.ClearLinkedAccount ? null : goal.LinkedAccountId);
+            var account = resultingAccountId is { } accountId
                 ? await _accountRepository.GetByIdAsync(accountId, request.UserId)
                 : null;
             if (account == null || !string.Equals(account.Currency, currency, StringComparison.OrdinalIgnoreCase))

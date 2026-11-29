@@ -325,9 +325,58 @@ public sealed class McpHttpTests : IAsyncLifetime
         var read = Success(await client.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
         Assert.True(!read.TryGetProperty("categoryId", out var categoryId) || categoryId.ValueKind == JsonValueKind.Null);
 
+        Error(await client.CallToolAsync("create_rule", Args(("rule", new
+        {
+            name = "Ignored limit", categoryId = _categoryId, minAmount = 100m,
+            conditions = new[] { new { field = (int)RuleConditionField.Description,
+                @operator = (int)RuleConditionOperator.Contains, value = "GROCER", isCaseSensitive = false } }
+        }))), "ruleConditions");
+        Error(await client.CallToolAsync("create_rule", Args(("rule", new
+        {
+            name = "Comma amount", categoryId = _categoryId,
+            conditions = new[] { new { field = (int)RuleConditionField.Amount,
+                @operator = (int)RuleConditionOperator.GreaterThan, value = "31,50", isCaseSensitive = false } }
+        }))), "ruleConditions");
+
         using var foreignHttp = CreateHttp(_outsider);
         await using var foreign = await ConnectAsync(foreignHttp);
         Error(await foreign.CallToolAsync("test_rule", Args(("ruleId", ruleId))), "notFound");
+        Error(await foreign.CallToolAsync("update_rule", Args(("ruleId", ruleId), ("rule", new
+        {
+            name = "Stolen", categoryId = _categoryId, pattern = "x"
+        }))), "notFound");
+    }
+
+    [Fact]
+    public async Task UpdatingARuleKeepsAStoredLegacyRegexThatTheLinearEngineRejects()
+    {
+        int ruleId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var legacy = new CategorizationRule
+            {
+                UserId = _owner, Name = "Legacy lookahead", CategoryId = _categoryId, Type = RuleType.Regex,
+                Pattern = "^FIXTURE(?= GROCER)", IsActive = true
+            };
+            db.Add(legacy);
+            await db.SaveChangesAsync();
+            ruleId = legacy.Id;
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var updated = Success(await client.CallToolAsync("update_rule", Args(("ruleId", ruleId), ("rule", new
+        {
+            name = "Legacy lookahead disabled", categoryId = _categoryId, type = (int)RuleType.Regex,
+            pattern = "^FIXTURE(?= GROCER)", isActive = false
+        }))));
+        Assert.False(updated.GetProperty("isActive").GetBoolean());
+
+        Error(await client.CallToolAsync("update_rule", Args(("ruleId", ruleId), ("rule", new
+        {
+            name = "New lookahead", categoryId = _categoryId, type = (int)RuleType.Regex, pattern = "^OTHER(?= X)"
+        }))), "rulePattern");
     }
 
     [Fact]

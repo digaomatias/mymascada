@@ -120,7 +120,8 @@ public class RuleCondition : BaseEntity
         };
     }
 
+    // Invariant culture with thousands separators keeps the meaning of stored values such as "1,000"
+    // (one thousand). Amount condition values use a decimal point.
     private static bool TryParseAmount(string value, out decimal amount) =>
-        decimal.TryParse(value.Replace(',', '.'), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint |
-            NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite, CultureInfo.InvariantCulture, out amount);
+        decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out amount);
 }

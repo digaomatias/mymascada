@@ -139,7 +139,7 @@ public class TransactionRepository : ITransactionRepository
                     TotalExpenses = Math.Abs(g.Where(t => t.Amount < 0).Sum(t => t.Amount)),
                     IncomeTransactionCount = g.Count(t => t.Amount > 0),
                     ExpenseTransactionCount = g.Count(t => t.Amount < 0),
-                    TransferTransactionCount = g.Count(t => t.TransferId.HasValue),
+                    TransferTransactionCount = g.Count(t => t.TransferId.HasValue || t.Type == TransactionType.TransferComponent),
                     UnreviewedTransactionCount = g.Count(t => !t.IsReviewed)
                 })
                 .FirstOrDefaultAsync();
@@ -158,7 +158,7 @@ public class TransactionRepository : ITransactionRepository
                     TotalExpenses = Math.Abs(g.Where(t => t.Amount < 0).Sum(t => t.Amount)),
                     IncomeTransactionCount = g.Count(t => t.Amount > 0),
                     ExpenseTransactionCount = g.Count(t => t.Amount < 0),
-                    TransferTransactionCount = g.Count(t => t.TransferId.HasValue),
+                    TransferTransactionCount = g.Count(t => t.TransferId.HasValue || t.Type == TransactionType.TransferComponent),
                     UnreviewedTransactionCount = g.Count(t => !t.IsReviewed)
                 })
                 .FirstOrDefaultAsync();

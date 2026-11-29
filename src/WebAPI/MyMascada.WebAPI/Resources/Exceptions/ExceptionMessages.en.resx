@@ -152,6 +152,6 @@
     <value>Notes must contain at most 1,000 characters.</value>
   </data>
   <data name="mcp_splits" xml:space="preserve">
-    <value>Provide up to 20 valid split lines with a category and nonzero amount in cents for each line.</value>
+    <value>Provide up to 20 valid split lines, each with a category and a nonzero amount with up to two decimal places.</value>
   </data>
 </root>

@@ -34,6 +34,10 @@ public class RuleConditionTests
     [InlineData(RuleConditionOperator.LessThan, "100", 150.0, false)]
     [InlineData(RuleConditionOperator.GreaterThanOrEqual, "100", 100.0, true)]
     [InlineData(RuleConditionOperator.LessThanOrEqual, "100", 100.0, true)]
+    // Stored grouped thresholds keep meaning one thousand, not one.
+    [InlineData(RuleConditionOperator.GreaterThan, "1,000", 100.0, false)]
+    [InlineData(RuleConditionOperator.GreaterThan, "1,000", 1500.0, true)]
+    [InlineData(RuleConditionOperator.LessThan, "1,000.50", 1000.25, true)]
     public void Evaluate_AmountField_NumericOperators_ReturnsExpected(RuleConditionOperator op, string value, decimal amount, bool expected)
     {
         // Arrange

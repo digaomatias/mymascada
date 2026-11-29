@@ -25,7 +25,7 @@ public sealed class RuleTools(McpToolContext context, ICategorizationRuleReposit
 
     [McpServerTool(Name = "create_rule", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("Create a personal categorization rule. Rules default to inactive. Use test_rule to preview a draft or saved rule before enabling it. Advanced conditions replace the legacy pattern. Amount conditions use absolute amounts and a decimal point.")]
+    [Description("Create a personal categorization rule. Rules default to inactive. Use test_rule to preview a draft or saved rule before enabling it. Advanced conditions replace the legacy pattern and cannot be combined with minAmount, maxAmount or accountTypes. Amount conditions use absolute amounts with a decimal point, such as 1000.50.")]
     public async Task<McpRule> CreateAsync(McpRuleFields rule, CancellationToken cancellationToken)
     {
         var command = await BuildCommandAsync(rule, cancellationToken);
@@ -38,7 +38,11 @@ public sealed class RuleTools(McpToolContext context, ICategorizationRuleReposit
     public async Task<McpRule> UpdateAsync(int ruleId, McpRuleFields rule, CancellationToken cancellationToken)
     {
         McpValidation.PositiveId(ruleId);
-        var command = await BuildCommandAsync(rule, cancellationToken);
+        var existing = McpValidation.Found(await rules.GetRuleByIdAsync(ruleId, context.UserId, cancellationToken));
+        // Patterns already saved on this rule may predate NonBacktracking validation; keeping them unchanged is allowed.
+        var storedPatterns = existing.Conditions.Where(c => !c.IsDeleted).Select(c => c.Value)
+            .Append(existing.Pattern).ToHashSet(StringComparer.Ordinal);
+        var command = await BuildCommandAsync(rule, cancellationToken, storedPatterns);
         var updated = await context.Sender.Send(new UpdateRuleCommand
         {
             RuleId = ruleId, UserId = command.UserId, Name = command.Name, Description = command.Description,
@@ -73,7 +77,8 @@ public sealed class RuleTools(McpToolContext context, ICategorizationRuleReposit
             Math.Min(maxResults * 10, 500), result.TotalMatches, result.MatchingTransactions);
     }
 
-    private async Task<CreateRuleCommand> BuildCommandAsync(McpRuleFields? rule, CancellationToken cancellationToken)
+    private async Task<CreateRuleCommand> BuildCommandAsync(McpRuleFields? rule, CancellationToken cancellationToken,
+        IReadOnlySet<string>? storedPatterns = null)
     {
         McpValidation.Require(rule is not null, "invalidInput");
         McpValidation.Require(!string.IsNullOrWhiteSpace(rule!.Name) && rule.Name.Trim().Length <= 100, "name");
@@ -87,10 +92,13 @@ public sealed class RuleTools(McpToolContext context, ICategorizationRuleReposit
         McpValidation.Require(rule.Conditions is null || rule.Conditions.Length <= 20, "ruleConditions");
         McpValidation.Require(rule.Pattern is null || rule.Pattern.Length <= 500, "rulePattern");
         var conditions = rule.Conditions ?? [];
+        // Advanced conditions replace the legacy filters during matching, so those filters would be silently ignored.
+        McpValidation.Require(conditions.Length == 0 ||
+            (rule.MinAmount is null && rule.MaxAmount is null && rule.AccountTypes is not { Length: > 0 }), "ruleConditions");
         if (conditions.Length == 0)
         {
             McpValidation.Require(!string.IsNullOrWhiteSpace(rule.Pattern), "rulePattern");
-            if (rule.Type == RuleType.Regex)
+            if (rule.Type == RuleType.Regex && storedPatterns?.Contains(rule.Pattern!) != true)
                 ValidateRegex(rule.Pattern!);
         }
 
@@ -99,8 +107,10 @@ public sealed class RuleTools(McpToolContext context, ICategorizationRuleReposit
             McpValidation.Require(condition is not null && Enum.IsDefined(condition.Field) &&
                 Enum.IsDefined(condition.Operator) && !string.IsNullOrWhiteSpace(condition.Value) &&
                 condition.Value.Length <= 500, "ruleConditions");
-            if (condition!.Operator == RuleConditionOperator.Regex)
+            if (condition!.Operator == RuleConditionOperator.Regex && storedPatterns?.Contains(condition.Value) != true)
                 ValidateRegex(condition.Value);
+            McpValidation.Require(condition.Field != RuleConditionField.Amount ||
+                condition.Operator == RuleConditionOperator.Regex || IsPlainAmount(condition.Value), "ruleConditions");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -121,6 +131,9 @@ public sealed class RuleTools(McpToolContext context, ICategorizationRuleReposit
             }).ToList()
         };
     }
+
+    private static bool IsPlainAmount(string value) =>
+        Regex.IsMatch(value, @"^\d{1,15}(\.\d{1,2})?$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
 
     private static void ValidateRegex(string pattern)
     {
