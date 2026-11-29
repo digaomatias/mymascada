@@ -13,6 +13,7 @@ public class UpdateGoalCommand : IRequest<GoalDetailDto>
     public string? Name { get; set; }
     public string? Description { get; set; }
     public decimal? TargetAmount { get; set; }
+    public string? ExpectedTargetCurrency { get; set; }
     public decimal? CurrentAmount { get; set; }
     public string? Status { get; set; }
     public DateTime? Deadline { get; set; }
@@ -44,6 +45,18 @@ public class UpdateGoalCommandHandler : IRequestHandler<UpdateGoalCommand, GoalD
         if (goal == null)
         {
             throw new ArgumentException("Goal not found or you don't have permission to access it.");
+        }
+
+        if (request.TargetAmount.HasValue && request.ExpectedTargetCurrency is { } currency)
+        {
+            var resultingAccountId = request.LinkedAccountId ?? (request.ClearLinkedAccount ? null : goal.LinkedAccountId);
+            var account = resultingAccountId is { } accountId
+                ? await _accountRepository.GetByIdAsync(accountId, request.UserId)
+                : null;
+            if (account == null || !string.Equals(account.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("The linked goal account is inaccessible or its currency does not match.");
+            }
         }
 
         if (request.Name != null)
@@ -139,10 +152,13 @@ public class UpdateGoalCommandHandler : IRequestHandler<UpdateGoalCommand, GoalD
         if (goal.LinkedAccountId.HasValue)
         {
             var accountBalances = await _transactionRepository.GetAccountBalancesAsync(request.UserId);
-            linkedAccountBalance = accountBalances.GetValueOrDefault(goal.LinkedAccountId.Value);
+            if (accountBalances.TryGetValue(goal.LinkedAccountId.Value, out var balance))
+            {
+                linkedAccountBalance = balance;
+            }
         }
 
-        var effectiveAmount = linkedAccountBalance ?? goal.CurrentAmount;
+        var effectiveAmount = goal.LinkedAccountId.HasValue ? linkedAccountBalance.GetValueOrDefault() : goal.CurrentAmount;
 
         // Auto-complete: if effective amount >= TargetAmount after update
         if (goal.Status == GoalStatus.Active && effectiveAmount >= goal.TargetAmount)
@@ -171,7 +187,8 @@ public class UpdateGoalCommandHandler : IRequestHandler<UpdateGoalCommand, GoalD
             daysRemaining = (int)(goal.Deadline.Value.Date - now.Date).TotalDays;
         }
 
-        var currentAmount = linkedAccountBalance ?? goal.CurrentAmount;
+        var linkedAccountUnavailable = goal.LinkedAccountId.HasValue && !linkedAccountBalance.HasValue;
+        var currentAmount = linkedAccountUnavailable ? 0 : linkedAccountBalance ?? goal.CurrentAmount;
         var progressPercentage = goal.TargetAmount > 0
             ? Math.Round((currentAmount / goal.TargetAmount) * 100, 2)
             : 0;
@@ -190,8 +207,10 @@ public class UpdateGoalCommandHandler : IRequestHandler<UpdateGoalCommand, GoalD
             Status = goal.Status.ToString(),
             Deadline = goal.Deadline,
             DaysRemaining = daysRemaining,
-            LinkedAccountName = goal.Account?.Name,
-            LinkedAccountId = goal.LinkedAccountId,
+            LinkedAccountName = linkedAccountUnavailable ? null : goal.Account?.Name,
+            LinkedAccountId = linkedAccountUnavailable ? null : goal.LinkedAccountId,
+            LinkedAccountCurrency = linkedAccountUnavailable ? null : goal.Account?.Currency,
+            ProgressAvailable = !linkedAccountUnavailable,
             DisplayOrder = goal.DisplayOrder,
             IsPinned = goal.IsPinned,
             CreatedAt = goal.CreatedAt,

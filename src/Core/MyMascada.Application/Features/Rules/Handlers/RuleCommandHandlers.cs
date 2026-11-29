@@ -1,3 +1,4 @@
+using System.Data;
 using MediatR;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.Rules.Commands;
@@ -10,17 +11,25 @@ namespace MyMascada.Application.Features.Rules.Handlers;
 public class UpdateRuleCommandHandler : IRequestHandler<UpdateRuleCommand, CategorizationRuleDto>
 {
     private readonly ICategorizationRuleRepository _ruleRepository;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly ICategoryRepository _categoryRepository;
 
-    public UpdateRuleCommandHandler(ICategorizationRuleRepository ruleRepository)
+    public UpdateRuleCommandHandler(ICategorizationRuleRepository ruleRepository, IUnitOfWork unitOfWork,
+        ICategoryRepository categoryRepository)
     {
         _ruleRepository = ruleRepository;
+        _unitOfWork = unitOfWork;
+        _categoryRepository = categoryRepository;
     }
 
     public async Task<CategorizationRuleDto> Handle(UpdateRuleCommand request, CancellationToken cancellationToken)
     {
+        // Replacing conditions must serialize against other replacements, including an initially empty set.
+        await using var transaction = await _unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         var existingRule = await _ruleRepository.GetRuleByIdAsync(request.RuleId, request.UserId, cancellationToken);
         if (existingRule == null)
-            throw new ArgumentException($"Rule with ID {request.RuleId} not found");
+            throw new KeyNotFoundException("Rule not found.");
+        await CreateRuleCommandHandler.EnsureCategoryAvailableAsync(_categoryRepository, request.CategoryId, request.UserId);
 
         // Update rule properties
         existingRule.Name = request.Name;
@@ -55,6 +64,7 @@ public class UpdateRuleCommandHandler : IRequestHandler<UpdateRuleCommand, Categ
         }
 
         var updatedRule = await _ruleRepository.UpdateRuleAsync(existingRule, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return new CategorizationRuleDto
         {
@@ -122,24 +132,27 @@ public class TestRuleCommandHandler : IRequestHandler<TestRuleCommand, RuleTestR
 
     public async Task<RuleTestResultDto> Handle(TestRuleCommand request, CancellationToken cancellationToken)
     {
-        var rule = await _ruleRepository.GetRuleByIdAsync(request.RuleId, request.UserId, cancellationToken);
+        var rule = request.Draft is null
+            ? await _ruleRepository.GetRuleByIdAsync(request.RuleId, request.UserId, cancellationToken)
+            : CreateRuleCommandHandler.BuildRule(request.Draft);
         if (rule == null)
-            throw new ArgumentException($"Rule with ID {request.RuleId} not found");
+            throw new KeyNotFoundException("Rule not found.");
 
         // Get recent transactions for the user
         var recentTransactions = await _transactionRepository.GetRecentTransactionsAsync(
             request.UserId, 
-            Math.Min(request.MaxResults * 10, 500)); // Get more than needed to find matches
+            Math.Min(request.MaxResults * 10, 500), cancellationToken);
 
         var matchingTransactions = new List<MatchingTransactionDto>();
 
         foreach (var transaction in recentTransactions)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (matchingTransactions.Count >= request.MaxResults)
                 break;
 
             // Apply rule matching logic
-            if (DoesTransactionMatchRule(transaction, rule))
+            if (rule.Matches(transaction, includeInactive: true))
             {
                 var currentCategoryName = transaction.Category?.Name ?? "Uncategorized";
                 var suggestedCategoryName = rule.Category?.Name ?? "Target Category";
@@ -152,6 +165,7 @@ public class TestRuleCommandHandler : IRequestHandler<TestRuleCommand, RuleTestR
                     Amount = transaction.Amount,
                     TransactionDate = transaction.TransactionDate,
                     AccountName = transaction.Account?.Name ?? "Unknown Account",
+                    Currency = transaction.Account?.Currency,
                     CurrentCategoryName = currentCategoryName,
                     SuggestedCategoryName = suggestedCategoryName,
                     WouldChangeCategory = wouldChangeCategory
@@ -170,46 +184,6 @@ public class TestRuleCommandHandler : IRequestHandler<TestRuleCommand, RuleTestR
             MatchingTransactions = matchingTransactions,
             TestedAt = DateTime.UtcNow,
             TestSummary = summary
-        };
-    }
-
-    private bool DoesTransactionMatchRule(Transaction transaction, CategorizationRule rule)
-    {
-        // Apply amount filters if specified
-        if (rule.MinAmount.HasValue && transaction.Amount < rule.MinAmount.Value)
-            return false;
-        
-        if (rule.MaxAmount.HasValue && transaction.Amount > rule.MaxAmount.Value)
-            return false;
-
-        // Apply account type filter if specified
-        if (!string.IsNullOrEmpty(rule.AccountTypes))
-        {
-            var allowedAccountTypes = rule.AccountTypes.Split(',').Select(t => t.Trim()).ToHashSet();
-            var transactionAccountType = transaction.Account?.Type.ToString() ?? "";
-            if (!allowedAccountTypes.Contains(transactionAccountType))
-                return false;
-        }
-
-        // Apply pattern matching based on rule type
-        var description = transaction.Description ?? "";
-        var pattern = rule.Pattern ?? "";
-        
-        if (string.IsNullOrEmpty(pattern))
-            return false;
-
-        var comparison = rule.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-
-        return rule.Type switch
-        {
-            RuleType.Contains => description.Contains(pattern, comparison),
-            RuleType.StartsWith => description.StartsWith(pattern, comparison),
-            RuleType.EndsWith => description.EndsWith(pattern, comparison),
-            RuleType.Equals => description.Equals(pattern, comparison),
-            RuleType.Regex => System.Text.RegularExpressions.Regex.IsMatch(description, pattern, 
-                rule.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : 
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase),
-            _ => false
         };
     }
 
@@ -234,14 +208,18 @@ public class UpdateRulePrioritiesCommandHandler : IRequestHandler<UpdateRulePrio
 public class CreateRuleFromSuggestionCommandHandler : IRequestHandler<CreateRuleFromSuggestionCommand, CategorizationRuleDto>
 {
     private readonly ICategorizationRuleRepository _ruleRepository;
+    private readonly ICategoryRepository _categoryRepository;
 
-    public CreateRuleFromSuggestionCommandHandler(ICategorizationRuleRepository ruleRepository)
+    public CreateRuleFromSuggestionCommandHandler(ICategorizationRuleRepository ruleRepository,
+        ICategoryRepository categoryRepository)
     {
         _ruleRepository = ruleRepository;
+        _categoryRepository = categoryRepository;
     }
 
     public async Task<CategorizationRuleDto> Handle(CreateRuleFromSuggestionCommand request, CancellationToken cancellationToken)
     {
+        await CreateRuleCommandHandler.EnsureCategoryAvailableAsync(_categoryRepository, request.CategoryId, request.UserId);
         var rule = new CategorizationRule
         {
             Name = request.Name,

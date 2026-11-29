@@ -12,6 +12,7 @@ public class UpdateBudgetCommand : IRequest<BudgetDetailDto>
     public string? Description { get; set; }
     public bool? IsActive { get; set; }
     public bool? IsRecurring { get; set; }
+    public string? SpendingCurrency { get; set; }
     public Guid UserId { get; set; }
 }
 
@@ -64,6 +65,7 @@ public class UpdateBudgetCommandHandler : IRequestHandler<UpdateBudgetCommand, B
         await _budgetRepository.UpdateBudgetAsync(budget, cancellationToken);
 
         // Return updated budget with progress
-        return await _calculationService.CalculateBudgetProgressAsync(budget, request.UserId, cancellationToken);
+        return await _calculationService.CalculateBudgetProgressAsync(
+            budget, request.UserId, cancellationToken, request.SpendingCurrency);
     }
 }

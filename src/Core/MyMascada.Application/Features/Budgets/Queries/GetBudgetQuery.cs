@@ -9,6 +9,7 @@ public class GetBudgetQuery : IRequest<BudgetDetailDto?>
 {
     public int BudgetId { get; set; }
     public Guid UserId { get; set; }
+    public string? SpendingCurrency { get; set; }
 }
 
 public class GetBudgetQueryHandler : IRequestHandler<GetBudgetQuery, BudgetDetailDto?>
@@ -32,6 +33,7 @@ public class GetBudgetQueryHandler : IRequestHandler<GetBudgetQuery, BudgetDetai
             return null;
         }
 
-        return await _calculationService.CalculateBudgetProgressAsync(budget, request.UserId, cancellationToken);
+        return await _calculationService.CalculateBudgetProgressAsync(
+            budget, request.UserId, cancellationToken, request.SpendingCurrency);
     }
 }

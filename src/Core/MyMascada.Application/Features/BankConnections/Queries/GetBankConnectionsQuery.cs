@@ -8,7 +8,9 @@ namespace MyMascada.Application.Features.BankConnections.Queries;
 /// Query to get all bank connections for a user.
 /// </summary>
 public record GetBankConnectionsQuery(
-    Guid UserId
+    Guid UserId,
+    int Offset = 0,
+    int? Limit = null
 ) : IRequest<IEnumerable<BankConnectionDto>>;
 
 /// <summary>
@@ -36,7 +38,10 @@ public class GetBankConnectionsQueryHandler : IRequestHandler<GetBankConnections
             "Fetching bank connections for user {UserId}",
             request.UserId);
 
-        var connections = await _bankConnectionRepository.GetByUserIdAsync(request.UserId, cancellationToken);
+        var connections = request.Limit is { } limit
+            ? await _bankConnectionRepository.GetByUserIdAsync(
+                request.UserId, request.Offset, limit, cancellationToken)
+            : await _bankConnectionRepository.GetByUserIdAsync(request.UserId, cancellationToken);
 
         var connectionDtos = connections.Select(c =>
         {

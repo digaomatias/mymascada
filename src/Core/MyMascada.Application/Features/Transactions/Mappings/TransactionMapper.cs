@@ -12,6 +12,7 @@ public static partial class TransactionMapper
     {
         var dto = TransactionToDtoGenerated(transaction);
         dto.AccountName = transaction.Account?.Name ?? string.Empty;
+        dto.Currency = transaction.Account?.Currency;
         dto.CategoryName = transaction.Category?.Name;
         dto.CategoryColor = transaction.Category?.Color;
         // Splits are only populated when the navigation was eagerly loaded
@@ -26,6 +27,7 @@ public static partial class TransactionMapper
     }
 
     [MapperIgnoreTarget(nameof(TransactionDto.AccountName))]
+    [MapperIgnoreTarget(nameof(TransactionDto.Currency))]
     [MapperIgnoreTarget(nameof(TransactionDto.CategoryName))]
     [MapperIgnoreTarget(nameof(TransactionDto.CategoryColor))]
     [MapperIgnoreTarget(nameof(TransactionDto.Splits))]

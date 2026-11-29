@@ -45,8 +45,7 @@ public class ResolveDuplicatesResponse
     public string Message { get; set; } = string.Empty;
     public int TransactionsDeleted { get; set; }
     public int TransactionsKept { get; set; }
-    public List<string> Errors { get; set; } = new();
-}
+    public List<string> Errors { get; set; } = new();}
 
 /// <summary>
 /// Bulk resolution request for multiple duplicate groups
@@ -90,8 +89,7 @@ public class BulkDeleteTransactionsResponse
     public bool Success { get; set; }
     public string Message { get; set; } = string.Empty;
     public int TransactionsDeleted { get; set; }
-    public List<string> Errors { get; set; } = new();
-}
+    public List<string> Errors { get; set; } = new();}
 
 /// <summary>
 /// Response after bulk assigning categories.
@@ -102,4 +100,9 @@ public class BulkAssignCategoryResponse
     public string Message { get; set; } = string.Empty;
     public int TransactionsUpdated { get; set; }
     public List<string> Errors { get; set; } = new();
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<TransactionBatchIssue> Issues { get; set; } = [];
 }
+
+public sealed record TransactionBatchIssue(string Code, int? TransactionId = null);

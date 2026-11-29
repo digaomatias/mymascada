@@ -36,7 +36,10 @@ public class GetGoalQueryHandler : IRequestHandler<GetGoalQuery, GoalDetailDto?>
         if (goal.LinkedAccountId.HasValue)
         {
             var accountBalances = await _transactionRepository.GetAccountBalancesAsync(request.UserId);
-            linkedAccountBalance = accountBalances.GetValueOrDefault(goal.LinkedAccountId.Value);
+            if (accountBalances.TryGetValue(goal.LinkedAccountId.Value, out var balance))
+            {
+                linkedAccountBalance = balance;
+            }
         }
 
         return MapToDetailDto(goal, linkedAccountBalance);
@@ -51,7 +54,8 @@ public class GetGoalQueryHandler : IRequestHandler<GetGoalQuery, GoalDetailDto?>
             daysRemaining = (int)(goal.Deadline.Value.Date - now.Date).TotalDays;
         }
 
-        var currentAmount = linkedAccountBalance ?? goal.CurrentAmount;
+        var linkedAccountUnavailable = goal.LinkedAccountId.HasValue && !linkedAccountBalance.HasValue;
+        var currentAmount = linkedAccountUnavailable ? 0 : linkedAccountBalance ?? goal.CurrentAmount;
         var progressPercentage = goal.TargetAmount > 0
             ? Math.Round((currentAmount / goal.TargetAmount) * 100, 2)
             : 0;
@@ -70,8 +74,10 @@ public class GetGoalQueryHandler : IRequestHandler<GetGoalQuery, GoalDetailDto?>
             Status = goal.Status.ToString(),
             Deadline = goal.Deadline,
             DaysRemaining = daysRemaining,
-            LinkedAccountName = goal.Account?.Name,
-            LinkedAccountId = goal.LinkedAccountId,
+            LinkedAccountName = linkedAccountUnavailable ? null : goal.Account?.Name,
+            LinkedAccountId = linkedAccountUnavailable ? null : goal.LinkedAccountId,
+            LinkedAccountCurrency = linkedAccountUnavailable ? null : goal.Account?.Currency,
+            ProgressAvailable = !linkedAccountUnavailable,
             DisplayOrder = goal.DisplayOrder,
             IsPinned = goal.IsPinned,
             CreatedAt = goal.CreatedAt,

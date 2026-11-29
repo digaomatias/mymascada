@@ -39,6 +39,7 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
     public async Task<BulkAssignCategoryResponse> Handle(BulkAssignCategoryCommand request, CancellationToken cancellationToken)
     {
         var errors = new List<string>();
+        var issues = new List<TransactionBatchIssue>();
 
         if (request.TransactionIds == null || request.TransactionIds.Count == 0)
         {
@@ -46,7 +47,8 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
             {
                 Success = false,
                 Message = "No transaction IDs provided",
-                Errors = new List<string> { "No transaction IDs provided" }
+                Errors = new List<string> { "No transaction IDs provided" },
+                Issues = [new("transactionIds")]
             };
         }
 
@@ -56,7 +58,8 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
             {
                 Success = false,
                 Message = "Category not found or access denied",
-                Errors = new List<string> { "Category not found or access denied" }
+                Errors = new List<string> { "Category not found or access denied" },
+                Issues = [new("categoryUnavailable")]
             };
         }
 
@@ -69,6 +72,7 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
         var missingIds = request.TransactionIds.Where(id => !foundIds.Contains(id)).ToList();
         if (missingIds.Count > 0)
         {
+            issues.AddRange(missingIds.Select(id => new TransactionBatchIssue("notFound", id)));
             errors.Add($"Transactions not found or access denied: {string.Join(", ", missingIds)}");
         }
 
@@ -87,8 +91,10 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
 
         foreach (var transaction in transactions)
         {
-            if (transaction.TransferId.HasValue)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (transaction.TransferId.HasValue || transaction.Type == Domain.Enums.TransactionType.TransferComponent)
             {
+                issues.Add(new("transferExcluded", transaction.Id));
                 errors.Add($"Transaction {transaction.Id} is part of a transfer and cannot be categorized.");
                 continue;
             }
@@ -105,7 +111,7 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
                 changedTransactions.Add(transaction);
         }
 
-        await _transactionRepository.SaveChangesAsync();
+        await _transactionRepository.SaveChangesAsync(cancellationToken);
 
         // Record categorization history (best-effort — transaction updates already persisted above)
         try
@@ -141,7 +147,8 @@ public class BulkAssignCategoryCommandHandler : IRequestHandler<BulkAssignCatego
                 ? $"Successfully updated {updatedCount} transaction(s)"
                 : $"Updated {updatedCount} transaction(s) with {errors.Count} issue(s)",
             TransactionsUpdated = updatedCount,
-            Errors = errors
+            Errors = errors,
+            Issues = issues
         };
     }
 }

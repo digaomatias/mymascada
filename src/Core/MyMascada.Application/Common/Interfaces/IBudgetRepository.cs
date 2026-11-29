@@ -15,6 +15,9 @@ public interface IBudgetRepository
     /// </summary>
     Task<IEnumerable<Budget>> GetBudgetsForUserAsync(Guid userId, CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<Budget>> GetBudgetPageAsync(
+        Guid userId, bool includeInactive, int offset, int limit, CancellationToken cancellationToken);
+
     /// <summary>
     /// Gets all active budgets for a user
     /// </summary>

@@ -48,6 +48,7 @@ public class SyncAllConnectionsCommandHandler : IRequestHandler<SyncAllConnectio
             throw new InvalidOperationException("No active bank connections found to sync.");
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var accepted = _bankSyncJobService.EnqueueAllConnectionsSync(
             request.UserId,
             activeConnectionIds);

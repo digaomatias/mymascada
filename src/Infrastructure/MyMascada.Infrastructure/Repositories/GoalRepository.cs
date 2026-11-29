@@ -34,6 +34,22 @@ public class GoalRepository : IGoalRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Goal>> GetGoalPageAsync(
+        Guid userId, bool includeCompleted, int offset, int limit, CancellationToken cancellationToken)
+    {
+        return await _context.Goals
+            .AsNoTracking()
+            .Include(goal => goal.Account)
+            .Where(goal => goal.UserId == userId && !goal.IsDeleted &&
+                (includeCompleted || goal.Status == Domain.Enums.GoalStatus.Active))
+            .OrderBy(goal => goal.DisplayOrder)
+            .ThenByDescending(goal => goal.CreatedAt)
+            .ThenBy(goal => goal.Id)
+            .Skip(offset)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<Goal?> GetGoalByIdAsync(int goalId, Guid userId, CancellationToken cancellationToken = default)
     {
         return await _context.Goals
@@ -58,7 +74,10 @@ public class GoalRepository : IGoalRepository
     {
         goal.UpdatedAt = DateTime.UtcNow;
 
-        _context.Goals.Update(goal);
+        if (_context.Entry(goal).State == EntityState.Detached)
+        {
+            _context.Goals.Update(goal);
+        }
         await _context.SaveChangesAsync(cancellationToken);
 
         // Reload with includes

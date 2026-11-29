@@ -185,6 +185,10 @@ builder.Services.AddRateLimitingConfiguration(builder.Configuration);
 builder.Services.AddAiChatServices();
 builder.Services.AddTelegramServices();
 builder.Services.AddBillingServices(builder.Configuration);
+// MCP endpoint: on by default only in Development; set Mcp__Enabled=true to expose it elsewhere.
+var mcpEnabled = McpServiceExtensions.IsEnabled(builder.Configuration, builder.Environment);
+if (mcpEnabled)
+    builder.Services.AddMyMascadaMcp();
 
 // Sentry — only if SENTRY_DSN is configured
 var sentryDsn = builder.Configuration["SENTRY_DSN"];
@@ -414,6 +418,9 @@ if (app.Environment.IsDevelopment())
     });
 }
 
+if (mcpEnabled)
+    app.UseMyMascadaMcpRequestControls();
+
 // Enable CORS (must be before auth)
 app.UseCors("AllowFrontend");
 
@@ -514,6 +521,8 @@ using (var backfillScope = app.Services.CreateScope())
 
 // Map controllers
 app.MapControllers();
+if (mcpEnabled)
+    app.MapMyMascadaMcp();
 
 // Health check JSON response writer (shared between liveness and readiness endpoints)
 static async Task WriteHealthCheckResponse(HttpContext context, Microsoft.Extensions.Diagnostics.HealthChecks.HealthReport report)

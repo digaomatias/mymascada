@@ -14,7 +14,8 @@ public interface IBudgetCalculationService
     Task<BudgetDetailDto> CalculateBudgetProgressAsync(
         Budget budget,
         Guid userId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? spendingCurrency = null);
 
     /// <summary>
     /// Calculates spending for a single category with optional subcategory rollup
@@ -52,7 +53,8 @@ public interface IBudgetCalculationService
     Task<BudgetSummaryDto> ToBudgetSummaryAsync(
         Budget budget,
         Guid userId,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? spendingCurrency = null);
 
     /// <summary>
     /// Projects end-of-period spending based on current pace

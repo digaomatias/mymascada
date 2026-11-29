@@ -74,6 +74,7 @@ public class TestRuleCommand : IRequest<RuleTestResultDto>
     public int RuleId { get; set; }
     public Guid UserId { get; set; }
     public int MaxResults { get; set; } = 50;
+    public CreateRuleCommand? Draft { get; set; }
 }
 
 public class ApplyRulesCommand : IRequest<RuleMatchResultDto?>

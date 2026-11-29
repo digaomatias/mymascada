@@ -1,3 +1,4 @@
+using MyMascada.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Common.Models;
@@ -43,10 +44,14 @@ public class TransactionQueryService : ITransactionQueryService
             query = query.Where(t => t.TransactionDate <= parameters.EndDate.Value);
 
         if (parameters.MinAmount.HasValue)
-            query = query.Where(t => Math.Abs(t.Amount) >= parameters.MinAmount.Value);
+            query = parameters.UseSignedAmountFilters
+                ? query.Where(t => t.Amount >= parameters.MinAmount.Value)
+                : query.Where(t => Math.Abs(t.Amount) >= parameters.MinAmount.Value);
 
         if (parameters.MaxAmount.HasValue)
-            query = query.Where(t => Math.Abs(t.Amount) <= parameters.MaxAmount.Value);
+            query = parameters.UseSignedAmountFilters
+                ? query.Where(t => t.Amount <= parameters.MaxAmount.Value)
+                : query.Where(t => Math.Abs(t.Amount) <= parameters.MaxAmount.Value);
 
         if (parameters.Status.HasValue)
             query = query.Where(t => t.Status == parameters.Status.Value);
@@ -66,17 +71,18 @@ public class TransactionQueryService : ITransactionQueryService
             query = query.Where(t => t.IsExcluded == parameters.IsExcluded.Value);
 
         if (parameters.NeedsCategorization.HasValue && parameters.NeedsCategorization.Value)
-            query = query.Where(t => !t.CategoryId.HasValue && !t.TransferId.HasValue);
+            query = query.Where(t => !t.CategoryId.HasValue && !t.TransferId.HasValue &&
+                t.Type != TransactionType.TransferComponent);
 
         // Transfer filtering
         if (parameters.TransferId.HasValue)
             query = query.Where(t => t.TransferId == parameters.TransferId.Value);
 
         if (parameters.OnlyTransfers.HasValue && parameters.OnlyTransfers.Value)
-            query = query.Where(t => t.TransferId.HasValue);
+            query = query.Where(t => t.TransferId.HasValue || t.Type == TransactionType.TransferComponent);
 
         if (parameters.IncludeTransfers.HasValue && !parameters.IncludeTransfers.Value)
-            query = query.Where(t => !t.TransferId.HasValue);
+            query = query.Where(t => !t.TransferId.HasValue && t.Type != TransactionType.TransferComponent);
 
         // Search term filtering
         if (!string.IsNullOrEmpty(parameters.SearchTerm))
@@ -102,6 +108,9 @@ public class TransactionQueryService : ITransactionQueryService
                 case "expense":
                     query = query.Where(t => t.Amount < 0);
                     break;
+                case "transfercomponent":
+                    query = query.Where(t => t.TransferId.HasValue || t.Type == TransactionType.TransferComponent);
+                    break;
             }
         }
 
@@ -112,7 +121,7 @@ public class TransactionQueryService : ITransactionQueryService
     {
         var isDescending = sortDirection.ToLower() == "desc";
 
-        return sortBy.ToLower() switch
+        IOrderedQueryable<Transaction> sorted = sortBy.ToLowerInvariant() switch
         {
             "transactiondate" => isDescending
                 ? query.OrderByDescending(t => t.TransactionDate)
@@ -133,6 +142,8 @@ public class TransactionQueryService : ITransactionQueryService
                 ? query.OrderByDescending(t => t.TransactionDate)
                 : query.OrderBy(t => t.TransactionDate)
         };
+
+        return sorted.ThenByDescending(t => t.Id);
     }
 
     public IQueryable<Transaction> ApplyPagination(IQueryable<Transaction> query, int page, int pageSize)

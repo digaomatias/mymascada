@@ -14,6 +14,7 @@ public class UpdateBudgetCategoryCommand : IRequest<BudgetDetailDto>
     public bool? CarryOverspend { get; set; }
     public bool? IncludeSubcategories { get; set; }
     public string? Notes { get; set; }
+    public string? SpendingCurrency { get; set; }
     public Guid UserId { get; set; }
 }
 
@@ -82,6 +83,7 @@ public class UpdateBudgetCategoryCommandHandler : IRequestHandler<UpdateBudgetCa
             ?? throw new InvalidOperationException("Failed to reload budget.");
 
         // Return updated budget with progress
-        return await _calculationService.CalculateBudgetProgressAsync(updatedBudget, request.UserId, cancellationToken);
+        return await _calculationService.CalculateBudgetProgressAsync(
+            updatedBudget, request.UserId, cancellationToken, request.SpendingCurrency);
     }
 }

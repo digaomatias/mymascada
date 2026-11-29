@@ -6,6 +6,7 @@ using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.Accounts.DTOs;
 using MyMascada.Application.Features.Accounts.Mappings;
 using MyMascada.Application.Features.Accounts.Queries;
+using MyMascada.Application.Features.Accounts.Services;
 using MyMascada.Domain.Common;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
@@ -119,25 +120,13 @@ public class AccountsController : ControllerBase
             return BadRequest("ID in URL does not match ID in request body");
         }
 
-        var userId = _currentUserService.GetUserId();
+        var existingAccount = await AccountMetadataEditor.UpdateAsync(
+            _accountRepository, _accountAccess, _currentUserService.GetUserId(), id, account => AccountMapper.ApplyTo(request, account));
 
-        // Only the owner can update account settings
-        if (!await _accountAccess.IsOwnerAsync(userId, id))
-            return NotFound();
-
-        var existingAccount = await _accountRepository.GetByIdAsync(id, userId);
         if (existingAccount == null)
-        {
             return NotFound();
-        }
 
-        AccountMapper.ApplyTo(request, existingAccount);
-        existingAccount.UpdatedAt = DateTimeProvider.UtcNow;
-
-        await _accountRepository.UpdateAsync(existingAccount);
-
-        var accountDto = AccountMapper.ToDto(existingAccount);
-        return Ok(accountDto);
+        return Ok(AccountMapper.ToDto(existingAccount));
     }
 
     [HttpPatch("{id}/archive")]

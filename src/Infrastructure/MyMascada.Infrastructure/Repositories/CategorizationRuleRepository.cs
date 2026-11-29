@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MyMascada.Application.Common.Interfaces;
+using MyMascada.Domain.Common;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
 using MyMascada.Infrastructure.Data;
@@ -37,6 +38,17 @@ public class CategorizationRuleRepository : ICategorizationRuleRepository
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<CategorizationRule>> GetPageAsync(
+        Guid userId, bool includeInactive, int skip, int take, CancellationToken cancellationToken) =>
+        await _context.CategorizationRules
+            .AsNoTracking()
+            .Include(r => r.Category)
+            .Include(r => r.Conditions.Where(c => !c.IsDeleted))
+            .Where(r => r.UserId == userId && !r.IsDeleted && (includeInactive || r.IsActive))
+            .OrderBy(r => r.Priority).ThenBy(r => r.Id)
+            .Skip(skip).Take(take)
+            .ToListAsync(cancellationToken);
+
     public async Task<CategorizationRule?> GetRuleByIdAsync(int ruleId, Guid userId, CancellationToken cancellationToken = default)
     {
         return await _context.CategorizationRules
@@ -71,7 +83,9 @@ public class CategorizationRuleRepository : ICategorizationRuleRepository
     {
         rule.UpdatedAt = DateTime.UtcNow;
 
-        _context.CategorizationRules.Update(rule);
+        if (_context.Entry(rule).State == EntityState.Detached)
+            _context.CategorizationRules.Update(rule);
+
         await _context.SaveChangesAsync(cancellationToken);
 
         // Reload with includes
@@ -176,8 +190,8 @@ public class CategorizationRuleRepository : ICategorizationRuleRepository
             RuleType.Equals => rule.IsCaseSensitive 
                 ? targetText.Equals(rule.Pattern) 
                 : targetText.Equals(rule.Pattern, StringComparison.OrdinalIgnoreCase),
-            RuleType.Regex => System.Text.RegularExpressions.Regex.IsMatch(targetText, rule.Pattern, 
-                rule.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+            RuleType.Regex => RuleRegularExpression.IsMatch(targetText, rule.Pattern,
+                rule.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant),
             _ => false
         };
 
@@ -243,8 +257,8 @@ public class CategorizationRuleRepository : ICategorizationRuleRepository
                     RuleConditionOperator.LessThan => decimal.TryParse(conditionValue, out var val3) && decimal.TryParse(condition.Value, out var val4) && val3 < val4,
                     RuleConditionOperator.GreaterThanOrEqual => decimal.TryParse(conditionValue, out var val5) && decimal.TryParse(condition.Value, out var val6) && val5 >= val6,
                     RuleConditionOperator.LessThanOrEqual => decimal.TryParse(conditionValue, out var val7) && decimal.TryParse(condition.Value, out var val8) && val7 <= val8,
-                    RuleConditionOperator.Regex => System.Text.RegularExpressions.Regex.IsMatch(conditionValue, condition.Value, 
-                        condition.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+                    RuleConditionOperator.Regex => RuleRegularExpression.IsMatch(conditionValue, condition.Value,
+                        condition.IsCaseSensitive ? System.Text.RegularExpressions.RegexOptions.None : System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant),
                     _ => false
                 };
 

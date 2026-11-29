@@ -17,6 +17,7 @@ public class GetTransactionsQuery : IRequest<TransactionListResponse>
     public DateTime? EndDate { get; set; }
     public decimal? MinAmount { get; set; }
     public decimal? MaxAmount { get; set; }
+    public bool UseSignedAmountFilters { get; set; }
     public TransactionStatus? Status { get; set; }
     public string? SearchTerm { get; set; }
     public bool? IsReviewed { get; set; }
@@ -27,6 +28,7 @@ public class GetTransactionsQuery : IRequest<TransactionListResponse>
     public bool? OnlyTransfers { get; set; }
     public Guid? TransferId { get; set; }
     public string? TransactionType { get; set; }
+    public bool IncludeSummary { get; set; } = true;
     public string SortBy { get; set; } = "TransactionDate";
     public string SortDirection { get; set; } = "desc";
 }
@@ -43,8 +45,10 @@ public class GetTransactionsQueryHandler : IRequestHandler<GetTransactionsQuery,
     public async Task<TransactionListResponse> Handle(GetTransactionsQuery request, CancellationToken cancellationToken)
     {
         // Execute queries sequentially to avoid DbContext threading issues
-        var (transactions, totalCount) = await _transactionRepository.GetFilteredAsync(request);
-        var summary = await _transactionRepository.GetSummaryAsync(request);
+        var (transactions, totalCount) = await _transactionRepository.GetFilteredAsync(request, cancellationToken);
+        var summary = request.IncludeSummary
+            ? await _transactionRepository.GetSummaryAsync(request)
+            : new TransactionSummaryDto();
 
         var transactionDtos = transactions.Select(TransactionMapper.ToDto).ToList();
 

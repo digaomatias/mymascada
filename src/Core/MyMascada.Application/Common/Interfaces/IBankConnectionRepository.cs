@@ -31,6 +31,9 @@ public interface IBankConnectionRepository
     /// <returns>Collection of bank connections</returns>
     Task<IEnumerable<BankConnection>> GetByUserIdAsync(Guid userId, CancellationToken ct = default);
 
+    Task<IReadOnlyList<BankConnection>> GetByUserIdAsync(
+        Guid userId, int offset, int limit, CancellationToken cancellationToken);
+
     /// <summary>
     /// Gets all active bank connections for a user.
     /// </summary>

@@ -82,7 +82,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("*not found or does not belong to user*");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
         var act = async () => await _handler.Handle(command, CancellationToken.None);
 
         await act.Should().ThrowAsync<UnauthorizedAccessException>();
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -118,7 +118,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("Transfer transactions cannot be split");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -137,7 +137,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("*must sum to the transaction amount exactly*");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("*same sign as the transaction amount*");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("*non-zero*");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -193,7 +193,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("*zero-amount transaction cannot be split*");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -215,7 +215,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
 
         await act.Should().ThrowAsync<ArgumentException>()
             .WithMessage("Category with ID 2 not found or does not belong to user");
-        await _transactionRepository.DidNotReceive().UpdateAsync(Arg.Any<Transaction>());
+        await _transactionRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -245,7 +245,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
         activeSplits.Single(s => s.CategoryId == 1).Description.Should().Be("Groceries part");
 
         // Persisted exactly once (single SaveChanges -> atomic replace)
-        await _transactionRepository.Received(1).UpdateAsync(transaction);
+        await _transactionRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
 
         // The replace runs inside a serializable DB transaction that is committed,
         // so concurrent replaces for the same transaction are isolated.
@@ -311,7 +311,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
         splitA.IsDeleted.Should().BeTrue();
         splitB.IsDeleted.Should().BeTrue();
         transaction.Splits.Where(s => !s.IsDeleted).Should().BeEmpty();
-        await _transactionRepository.Received(1).UpdateAsync(transaction);
+        await _transactionRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         result.Splits.Should().BeNull();
     }
 
@@ -327,7 +327,7 @@ public class UpdateTransactionSplitsCommandHandlerTests
         var result = await _handler.Handle(command, CancellationToken.None);
 
         existingSplit.IsDeleted.Should().BeTrue();
-        await _transactionRepository.Received(1).UpdateAsync(transaction);
+        await _transactionRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         result.Splits.Should().BeNull();
     }
 

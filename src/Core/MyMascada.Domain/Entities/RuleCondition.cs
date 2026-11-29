@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using MyMascada.Domain.Common;
 using MyMascada.Domain.Enums;
 using System.ComponentModel.DataAnnotations;
@@ -55,6 +57,15 @@ public class RuleCondition : BaseEntity
     public bool Evaluate(Transaction transaction)
     {
         var actualValue = GetFieldValue(transaction);
+        if (Field == RuleConditionField.Amount &&
+            Operator is (RuleConditionOperator.Equals or RuleConditionOperator.NotEquals) &&
+            TryParseAmount(actualValue, out var actualAmount) && TryParseAmount(Value, out var expectedAmount))
+        {
+            return Operator == RuleConditionOperator.Equals
+                ? actualAmount == expectedAmount
+                : actualAmount != expectedAmount;
+        }
+
         return CompareValues(actualValue, Value, Operator, IsCaseSensitive);
     }
 
@@ -67,7 +78,7 @@ public class RuleCondition : BaseEntity
         {
             RuleConditionField.Description => transaction.Description ?? string.Empty,
             RuleConditionField.UserDescription => transaction.UserDescription ?? string.Empty,
-            RuleConditionField.Amount => Math.Abs(transaction.Amount).ToString("F2"),
+            RuleConditionField.Amount => Math.Abs(transaction.Amount).ToString("F2", CultureInfo.InvariantCulture),
             RuleConditionField.AccountType => transaction.Account.Type.ToString(),
             RuleConditionField.AccountName => transaction.Account.Name ?? string.Empty,
             RuleConditionField.TransactionType => transaction.Type.ToString(),
@@ -92,35 +103,25 @@ public class RuleCondition : BaseEntity
             RuleConditionOperator.NotContains => !actualValue.Contains(expectedValue, comparison),
             RuleConditionOperator.StartsWith => actualValue.StartsWith(expectedValue, comparison),
             RuleConditionOperator.EndsWith => actualValue.EndsWith(expectedValue, comparison),
-            RuleConditionOperator.GreaterThan => decimal.TryParse(actualValue, out var actual1) && 
-                                                decimal.TryParse(expectedValue, out var expected1) && 
+            RuleConditionOperator.GreaterThan => TryParseAmount(actualValue, out var actual1) &&
+                                                TryParseAmount(expectedValue, out var expected1) &&
                                                 actual1 > expected1,
-            RuleConditionOperator.LessThan => decimal.TryParse(actualValue, out var actual2) && 
-                                              decimal.TryParse(expectedValue, out var expected2) && 
+            RuleConditionOperator.LessThan => TryParseAmount(actualValue, out var actual2) &&
+                                              TryParseAmount(expectedValue, out var expected2) &&
                                               actual2 < expected2,
-            RuleConditionOperator.GreaterThanOrEqual => decimal.TryParse(actualValue, out var actual3) && 
-                                                       decimal.TryParse(expectedValue, out var expected3) && 
+            RuleConditionOperator.GreaterThanOrEqual => TryParseAmount(actualValue, out var actual3) &&
+                                                       TryParseAmount(expectedValue, out var expected3) &&
                                                        actual3 >= expected3,
-            RuleConditionOperator.LessThanOrEqual => decimal.TryParse(actualValue, out var actual4) && 
-                                                    decimal.TryParse(expectedValue, out var expected4) && 
+            RuleConditionOperator.LessThanOrEqual => TryParseAmount(actualValue, out var actual4) &&
+                                                    TryParseAmount(expectedValue, out var expected4) &&
                                                     actual4 <= expected4,
-            RuleConditionOperator.Regex => TryRegexMatch(actualValue, expectedValue),
+            RuleConditionOperator.Regex => RuleRegularExpression.IsMatch(actualValue, expectedValue, caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
             _ => false
         };
     }
 
-    /// <summary>
-    /// Safely attempts to match a regular expression, returning false if the pattern is invalid
-    /// </summary>
-    private static bool TryRegexMatch(string actualValue, string pattern)
-    {
-        try
-        {
-            return System.Text.RegularExpressions.Regex.IsMatch(actualValue, pattern);
-        }
-        catch
-        {
-            return false; // Invalid regex pattern
-        }
-    }
+    // Invariant culture with thousands separators keeps the meaning of stored values such as "1,000"
+    // (one thousand). Amount condition values use a decimal point.
+    private static bool TryParseAmount(string value, out decimal amount) =>
+        decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out amount);
 }
