@@ -85,6 +85,23 @@ const MOCK_CATEGORIES = [
   { id: 3, name: 'Restaurants', fullPath: 'Food > Restaurants', parentId: null, type: 2 },
 ];
 
+async function selectCategory(page: Page, name: string, isMobile: boolean) {
+  const trigger = page.getByTestId('quick-categorize-category-select').getByRole('textbox');
+  await expect(trigger).toHaveJSProperty('readOnly', isMobile);
+
+  if (isMobile) {
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: 'Select Category', exact: true });
+    await dialog.getByRole('textbox').fill(name);
+    await dialog.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    return;
+  }
+
+  await trigger.fill(name);
+  await page.getByRole('button', { name, exact: true }).click();
+}
+
 async function setupMocks(page: Page) {
   // Pre-seed auth token so the frontend skips the login redirect.
   // The key MUST be `auth_token` — that is the canonical storage key used by
@@ -205,7 +222,7 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
     await setupMocks(page);
   });
 
-  test('loads groups and walks through the wizard', async ({ page }) => {
+  test('loads groups and walks through the wizard', async ({ page, isMobile }) => {
     await page.goto('/transactions/quick-categorize');
 
     // Wait for the first group card. The component loads both groups AND
@@ -222,8 +239,7 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
     );
 
     // Pick a category
-    await page.getByTestId('quick-categorize-category-select').getByRole('textbox').fill('Entertainment');
-    await page.getByRole('button', { name: 'Entertainment', exact: true }).click();
+    await selectCategory(page, 'Entertainment', isMobile);
 
     // Submit — should request bulk-categorize-group and advance
     const bulkCall = page.waitForRequest((req) =>
@@ -263,8 +279,7 @@ test.describe('Quick-Categorize Wizard (mocked)', () => {
     );
 
     // Categorize third group
-    await page.getByTestId('quick-categorize-category-select').getByRole('textbox').fill('Restaurants');
-    await page.getByRole('button', { name: 'Restaurants', exact: true }).click();
+    await selectCategory(page, 'Restaurants', isMobile);
     await page.getByTestId('quick-categorize-submit').click();
 
     // All-done screen appears
