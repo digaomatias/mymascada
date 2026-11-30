@@ -212,7 +212,8 @@ public class ProcessAkahuWebhookCommandHandler : IRequestHandler<ProcessAkahuWeb
         _logger.LogInformation("Balance updated for Akahu account {AccountId}, triggering sync for connection {ConnectionId}",
             payload.ItemId, connection.Id);
 
-        await _bankSyncService.SyncAccountAsync(connection.Id, BankSyncType.Webhook, ct);
+        var result = await _bankSyncService.SyncAccountAsync(connection.Id, BankSyncType.Webhook, ct);
+        ThrowIfInterrupted(result, ct);
     }
 
     private async Task HandleAccountDeleteAsync(AkahuWebhookPayload payload, CancellationToken ct)
@@ -266,7 +267,8 @@ public class ProcessAkahuWebhookCommandHandler : IRequestHandler<ProcessAkahuWeb
             "Akahu transaction update ({Code}) for account {AccountId}: {Count} new transactions, triggering sync for connection {ConnectionId}",
             payload.WebhookCode, payload.ItemId, payload.NewTransactions ?? 0, connection.Id);
 
-        await _bankSyncService.SyncAccountAsync(connection.Id, syncType, ct);
+        var result = await _bankSyncService.SyncAccountAsync(connection.Id, syncType, ct);
+        ThrowIfInterrupted(result, ct);
     }
 
     private async Task HandleTransactionDeleteAsync(AkahuWebhookPayload payload, CancellationToken ct)
@@ -331,6 +333,17 @@ public class ProcessAkahuWebhookCommandHandler : IRequestHandler<ProcessAkahuWeb
             _logger.LogWarning("No bank connection found for Akahu account {AccountId}", externalAccountId);
         }
         return connection;
+    }
+
+    /// <summary>
+    /// A sync stopped by shutdown reports a failed result. Surface the cancellation so the webhook
+    /// asks Akahu to redeliver instead of acknowledging work that never finished. A sync that
+    /// failed for another reason is still acknowledged; the next sync catches up.
+    /// </summary>
+    private static void ThrowIfInterrupted(BankSyncResult result, CancellationToken ct)
+    {
+        if (!result.IsSuccess)
+            ct.ThrowIfCancellationRequested();
     }
 
     private static bool TryParseUserId(string? state, out Guid userId)

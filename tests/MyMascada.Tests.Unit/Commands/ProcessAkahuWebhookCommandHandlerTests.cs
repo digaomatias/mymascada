@@ -143,4 +143,53 @@ public class ProcessAkahuWebhookCommandHandlerTests
 
         await _sync.DidNotReceiveWithAnyArgs().DeleteProviderTransactionsAsync(default, default!, default);
     }
+
+    private ProcessAkahuWebhookCommand UpdateFor(string itemId)
+    {
+        _connections.GetByExternalAccountIdAsync(itemId, "akahu", Arg.Any<CancellationToken>())
+            .Returns(Link(7, _ownerId, 42, itemId));
+        return new ProcessAkahuWebhookCommand(new AkahuWebhookPayload
+        {
+            WebhookType = AkahuWebhookTypes.Transaction,
+            WebhookCode = AkahuWebhookCodes.DefaultUpdate,
+            ItemId = itemId
+        });
+    }
+
+    [Fact]
+    public async Task TransactionUpdate_SyncInterruptedByShutdown_SurfacesTheCancellation()
+    {
+        using var shutdown = new CancellationTokenSource();
+        shutdown.Cancel();
+        _sync.SyncAccountAsync(7, Arg.Any<MyMascada.Domain.Enums.BankSyncType>(), Arg.Any<CancellationToken>())
+            .Returns(BankSyncResult.Failure(7, 1, "Sync failed: The operation was canceled.", DateTime.UtcNow));
+
+        var act = () => BuildDeleteHandler().Handle(UpdateFor("acc_1"), shutdown.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task TransactionUpdate_SyncThatCommittedBeforeShutdown_IsAcknowledged()
+    {
+        using var shutdown = new CancellationTokenSource();
+        shutdown.Cancel();
+        _sync.SyncAccountAsync(7, Arg.Any<MyMascada.Domain.Enums.BankSyncType>(), Arg.Any<CancellationToken>())
+            .Returns(BankSyncResult.Success(7, 1, 1, 1, 0, DateTime.UtcNow, new List<int> { 5 }));
+
+        var act = () => BuildDeleteHandler().Handle(UpdateFor("acc_1"), shutdown.Token);
+
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task TransactionUpdate_SyncThatFailedForAnotherReason_IsAcknowledged()
+    {
+        _sync.SyncAccountAsync(7, Arg.Any<MyMascada.Domain.Enums.BankSyncType>(), Arg.Any<CancellationToken>())
+            .Returns(BankSyncResult.Failure(7, 1, "provider error", DateTime.UtcNow));
+
+        var act = () => BuildDeleteHandler().Handle(UpdateFor("acc_1"), CancellationToken.None);
+
+        await act.Should().NotThrowAsync();
+    }
 }
