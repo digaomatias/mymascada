@@ -63,6 +63,22 @@ public class BankSyncLogRepository : IBankSyncLogRepository
     }
 
     /// <inheritdoc />
+    public async Task SaveOutcomeAsync(BankSyncLog syncLog, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        await _context.BankSyncLogs
+            .Where(log => log.Id == syncLog.Id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(log => log.Status, syncLog.Status)
+                .SetProperty(log => log.CompletedAt, syncLog.CompletedAt)
+                .SetProperty(log => log.TransactionsProcessed, syncLog.TransactionsProcessed)
+                .SetProperty(log => log.TransactionsImported, syncLog.TransactionsImported)
+                .SetProperty(log => log.TransactionsSkipped, syncLog.TransactionsSkipped)
+                .SetProperty(log => log.ErrorMessage, syncLog.ErrorMessage)
+                .SetProperty(log => log.UpdatedAt, now), ct);
+    }
+
+    /// <inheritdoc />
     public async Task<(int TotalSyncs, int SuccessfulSyncs, int TotalTransactionsImported)> GetSyncStatisticsAsync(int bankConnectionId, CancellationToken ct = default)
     {
         var logs = await _context.BankSyncLogs

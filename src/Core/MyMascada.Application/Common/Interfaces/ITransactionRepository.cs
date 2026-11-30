@@ -27,7 +27,10 @@ public interface ITransactionRepository
     Task<Transaction> AddAsync(Transaction transaction);
     Task UpdateAsync(Transaction transaction);
     Task DeleteAsync(Transaction transaction);
-    Task DeleteByExternalIdsAsync(IEnumerable<string> externalIds, CancellationToken ct = default);
+    /// <summary>
+    /// Soft-deletes the account's transactions whose provider IDs are listed. Returns the count deleted.
+    /// </summary>
+    Task<int> DeleteByExternalIdsAsync(int accountId, IEnumerable<string> externalIds, CancellationToken ct = default);
     Task DeleteByAccountIdAsync(int accountId, Guid userId);
     Task<decimal> GetAccountBalanceAsync(int accountId, Guid userId);
     Task<IEnumerable<Transaction>> GetRecentTransactionsAsync(Guid userId, int count = 10, CancellationToken cancellationToken = default);

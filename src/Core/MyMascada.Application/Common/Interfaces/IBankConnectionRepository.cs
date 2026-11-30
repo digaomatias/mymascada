@@ -58,6 +58,28 @@ public interface IBankConnectionRepository
     Task UpdateAsync(BankConnection bankConnection, CancellationToken ct = default);
 
     /// <summary>
+    /// Gets a bank connection straight from the database without tracking it, so callers see
+    /// changes another request saved after this request first loaded the connection.
+    /// </summary>
+    Task<BankConnection?> GetCurrentByIdAsync(int id, CancellationToken ct = default);
+
+    /// <summary>
+    /// Writes only the sync status columns, leaving settings and the external account untouched
+    /// even if a migration changed them while the sync ran.
+    /// </summary>
+    /// <param name="id">The bank connection ID</param>
+    /// <param name="lastSyncAt">New last-sync time, or null to keep the current value</param>
+    /// <param name="lastSyncError">The error to record, or null to clear it</param>
+    /// <param name="ct">Cancellation token</param>
+    Task UpdateSyncStatusAsync(int id, DateTime? lastSyncAt, string? lastSyncError, CancellationToken ct = default);
+
+    /// <summary>
+    /// Gets every connection linked to an external account. Several users can link the same
+    /// provider account, each to their own MyMascada account.
+    /// </summary>
+    Task<IReadOnlyList<BankConnection>> GetAllByExternalAccountIdAsync(string externalAccountId, string providerId, CancellationToken ct = default);
+
+    /// <summary>
     /// Deletes a bank connection by its ID.
     /// </summary>
     /// <param name="id">The bank connection ID to delete</param>

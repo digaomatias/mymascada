@@ -23,6 +23,7 @@ public class BankSyncService : IBankSyncService
     private readonly ITransactionRepository _transactionRepository;
     private readonly IBankCategoryMappingService _categoryMappingService;
     private readonly IAccountAccessService _accountAccessService;
+    private readonly IUnitOfWork _unitOfWork;
     private readonly AkahuOptions _akahuOptions;
     private readonly IApplicationLogger<BankSyncService> _logger;
 
@@ -74,6 +75,7 @@ public class BankSyncService : IBankSyncService
         ITransactionRepository transactionRepository,
         IBankCategoryMappingService categoryMappingService,
         IAccountAccessService accountAccessService,
+        IUnitOfWork unitOfWork,
         IOptions<AkahuOptions> akahuOptions,
         IApplicationLogger<BankSyncService> logger)
     {
@@ -82,6 +84,7 @@ public class BankSyncService : IBankSyncService
         _syncLogRepository = syncLogRepository ?? throw new ArgumentNullException(nameof(syncLogRepository));
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
         _accountAccessService = accountAccessService ?? throw new ArgumentNullException(nameof(accountAccessService));
+        _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
         _importAnalysisService = importAnalysisService ?? throw new ArgumentNullException(nameof(importAnalysisService));
         _transactionRepository = transactionRepository ?? throw new ArgumentNullException(nameof(transactionRepository));
         _categoryMappingService = categoryMappingService ?? throw new ArgumentNullException(nameof(categoryMappingService));
@@ -98,6 +101,8 @@ public class BankSyncService : IBankSyncService
     /// </summary>
     private static readonly ConcurrentDictionary<int, SemaphoreSlim> ConnectionGates = new();
 
+    private const string NoWriteAccessError = "The connection owner no longer has write access to this account";
+
     /// <inheritdoc />
     public async Task<BankSyncResult> SyncAccountAsync(int bankConnectionId, BankSyncType syncType, CancellationToken ct = default)
     {
@@ -113,12 +118,44 @@ public class BankSyncService : IBankSyncService
         }
     }
 
+    /// <inheritdoc />
+    public async Task<int?> DeleteProviderTransactionsAsync(int bankConnectionId, IReadOnlyCollection<string> externalIds, CancellationToken ct = default)
+    {
+        var gate = ConnectionGates.GetOrAdd(bankConnectionId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var connection = await _connectionRepository.GetCurrentByIdAsync(bankConnectionId, ct);
+            if (connection == null)
+                return null;
+
+            await using var transaction = await _unitOfWork.BeginTransactionAsync(ct);
+            if (!await _accountAccessService.LockWriteAccessAsync(connection.UserId, connection.AccountId, ct))
+            {
+                _logger.LogWarning(
+                    "Ignoring provider transaction delete for connection {ConnectionId}: user {UserId} cannot modify account {AccountId}",
+                    connection.Id, connection.UserId, connection.AccountId);
+                return null;
+            }
+
+            var deleted = await _transactionRepository.DeleteByExternalIdsAsync(connection.AccountId, externalIds, ct);
+            await transaction.CommitAsync(ct);
+            return deleted;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private async Task<BankSyncResult> SyncAccountCoreAsync(int bankConnectionId, BankSyncType syncType, CancellationToken ct)
     {
         var startedAt = DateTime.UtcNow;
 
-        // 1. Get the bank connection
-        var connection = await _connectionRepository.GetByIdAsync(bankConnectionId, ct);
+        // 1. Get the bank connection. Read it fresh after taking the gate: a caller (e.g. the
+        // webhook handler) may have loaded it before waiting, and a migration may have changed
+        // its external account and settings since.
+        var connection = await _connectionRepository.GetCurrentByIdAsync(bankConnectionId, ct);
         if (connection == null)
         {
             _logger.LogWarning("Bank connection {ConnectionId} not found", bankConnectionId);
@@ -147,15 +184,14 @@ public class BankSyncService : IBankSyncService
                 _logger.LogWarning(
                     "Skipping sync for connection {ConnectionId}: user {UserId} can no longer modify account {AccountId}",
                     bankConnectionId, connection.UserId, connection.AccountId);
-                return await CompleteSyncWithErrorAsync(syncLog, connection,
-                    "The connection owner no longer has write access to this account", ct);
+                return await CompleteSyncWithErrorAsync(syncLog, connection, NoWriteAccessError);
             }
 
             // 3. Get the provider
             var provider = _providerFactory.GetProvider(connection.ProviderId);
             if (provider == null)
             {
-                return await CompleteSyncWithErrorAsync(syncLog, connection, $"Bank provider '{connection.ProviderId}' not found", ct);
+                return await CompleteSyncWithErrorAsync(syncLog, connection, $"Bank provider '{connection.ProviderId}' not found");
             }
 
             // 4. Build config for provider
@@ -175,7 +211,7 @@ public class BankSyncService : IBankSyncService
             {
                 _logger.LogWarning("Failed to fetch transactions for connection {ConnectionId}: {Error}",
                     bankConnectionId, fetchResult.ErrorMessage ?? "Unknown error");
-                return await CompleteSyncWithErrorAsync(syncLog, connection, fetchResult.ErrorMessage ?? "Failed to fetch transactions", ct);
+                return await CompleteSyncWithErrorAsync(syncLog, connection, fetchResult.ErrorMessage ?? "Failed to fetch transactions");
             }
 
             syncLog.TransactionsProcessed = fetchResult.Transactions.Count;
@@ -186,7 +222,7 @@ public class BankSyncService : IBankSyncService
             if (fetchResult.Transactions.Count == 0)
             {
                 _logger.LogInformation("No transactions to process for connection {ConnectionId}", bankConnectionId);
-                return await CompleteSyncSuccessAsync(syncLog, connection, 0, 0, ct);
+                return await CompleteSyncSuccessAsync(syncLog, connection, 0, 0);
             }
 
             // 8. Map to ImportCandidateDto for duplicate detection
@@ -270,71 +306,103 @@ public class BankSyncService : IBankSyncService
                 }
             }
 
-            // 11. Auto-import clean transactions, skip duplicates
+            // 11. Auto-import clean transactions, skip duplicates. Write access is checked again
+            // here, in the transaction that saves the rows and holding a lock on the share, so a
+            // share revoked while the provider call ran cannot still receive these transactions.
             var imported = 0;
             var skipped = 0;
             var createdTransactions = new List<Transaction>();
             var mappingIdsToRecord = new List<int>();
 
-            foreach (var item in analysisResult.ReviewItems)
+            var writeAccessLost = false;
+
+            // AddAsync saves each row as it goes. A row whose insert failed (and was skipped below)
+            // stays staged, so discard everything staged once the transaction ends; a later save
+            // outside the lock must not write it.
+            try
             {
-                // Check for exact duplicates (same external reference ID) or other high-confidence duplicates
-                var hasExactDuplicate = item.Conflicts.Any(c =>
-                    c.Type == ConflictType.ExactDuplicate ||
-                    (c.Type == ConflictType.PotentialDuplicate && c.ConfidenceScore >= duplicateSkipConfidence));
-
-                if (hasExactDuplicate)
+                await using (var importTransaction = await _unitOfWork.BeginTransactionAsync(ct))
                 {
-                    _logger.LogDebug(
-                        "Skipping duplicate transaction: {Description} ({Amount:C}) - ExternalId: {ExternalId}",
-                        item.ImportCandidate.Description,
-                        item.ImportCandidate.Amount,
-                        item.ImportCandidate.ExternalReferenceId ?? "(none)");
-                    skipped++;
-                    continue;
-                }
+                    if (!await _accountAccessService.LockWriteAccessAsync(connection.UserId, connection.AccountId, ct))
+                    {
+                        _logger.LogWarning(
+                            "Not importing for connection {ConnectionId}: user {UserId} lost write access to account {AccountId} during the sync",
+                            bankConnectionId, connection.UserId, connection.AccountId);
+                        writeAccessLost = true;
+                    }
+                    else
+                    {
+                        foreach (var item in analysisResult.ReviewItems)
+                        {
+                            // Check for exact duplicates (same external reference ID) or other high-confidence duplicates
+                            var hasExactDuplicate = item.Conflicts.Any(c =>
+                                c.Type == ConflictType.ExactDuplicate ||
+                                (c.Type == ConflictType.PotentialDuplicate && c.ConfidenceScore >= duplicateSkipConfidence));
 
-                // Add the transaction to the change tracker (no DB save yet)
-                try
-                {
-                    var (transaction, mappingId) = await CreateTransactionFromCandidateAsync(
-                        item.ImportCandidate,
-                        connection.AccountId,
-                        connection.UserId,
-                        categoryMappings,
-                        ct);
+                            if (hasExactDuplicate)
+                            {
+                                _logger.LogDebug(
+                                    "Skipping duplicate transaction: {Description} ({Amount:C}) - ExternalId: {ExternalId}",
+                                    item.ImportCandidate.Description,
+                                    item.ImportCandidate.Amount,
+                                    item.ImportCandidate.ExternalReferenceId ?? "(none)");
+                                skipped++;
+                                continue;
+                            }
 
-                    createdTransactions.Add(transaction);
-                    if (mappingId.HasValue)
-                        mappingIdsToRecord.Add(mappingId.Value);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex,
-                        "Failed to create transaction from candidate: {Description} ({Amount:C})",
-                        item.ImportCandidate.Description,
-                        item.ImportCandidate.Amount);
-                    // Continue processing other transactions
+                            // Insert the transaction (TransactionRepository.AddAsync saves it inside the import transaction)
+                            try
+                            {
+                                var (transaction, mappingId) = await CreateTransactionFromCandidateAsync(
+                                    item.ImportCandidate,
+                                    connection.AccountId,
+                                    connection.UserId,
+                                    categoryMappings,
+                                    ct);
+
+                                createdTransactions.Add(transaction);
+                                if (mappingId.HasValue)
+                                    mappingIdsToRecord.Add(mappingId.Value);
+                            }
+                            catch (Exception ex)
+                            {
+                                _logger.LogError(ex,
+                                    "Failed to create transaction from candidate: {Description} ({Amount:C})",
+                                    item.ImportCandidate.Description,
+                                    item.ImportCandidate.Amount);
+                                // Continue processing other transactions
+                            }
+                        }
+
+                        // Flush anything still staged before committing
+                        if (createdTransactions.Count > 0)
+                        {
+                            _logger.LogDebug(
+                                "Saving {Count} created transactions for connection {ConnectionId}",
+                                createdTransactions.Count,
+                                bankConnectionId);
+
+                            await _transactionRepository.SaveChangesAsync(ct);
+                        }
+
+                        await importTransaction.CommitAsync(ct);
+                    }
                 }
             }
-
-            // Batch save all transactions in a single DB round-trip
-            if (createdTransactions.Count > 0)
+            finally
             {
-                _logger.LogDebug(
-                    "Saving {Count} created transactions for connection {ConnectionId}",
-                    createdTransactions.Count,
-                    bankConnectionId);
-
-                await _transactionRepository.SaveChangesAsync();
+                _unitOfWork.DiscardPendingChanges();
             }
+
+            if (writeAccessLost)
+                return await CompleteSyncWithErrorAsync(syncLog, connection, NoWriteAccessError);
 
             imported = createdTransactions.Count;
 
             // IDs are now populated after SaveChanges
             var importedTransactionIds = createdTransactions.Select(t => t.Id).ToList();
 
-            // Record mapping applications (after batch save to avoid premature flushes)
+            // Record mapping applications once the import has committed
             foreach (var mappingId in mappingIdsToRecord.Distinct())
             {
                 try
@@ -351,12 +419,13 @@ public class BankSyncService : IBankSyncService
                 "Bank sync completed for connection {ConnectionId}: {Imported} imported, {Skipped} skipped (duplicates)",
                 bankConnectionId, imported, skipped);
 
-            return await CompleteSyncSuccessAsync(syncLog, connection, imported, skipped, ct, importedTransactionIds);
+            return await CompleteSyncSuccessAsync(syncLog, connection, imported, skipped, importedTransactionIds);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Bank sync failed for connection {ConnectionId}", bankConnectionId);
-            return await CompleteSyncWithErrorAsync(syncLog, connection, $"Sync failed: {ex.Message}", ct);
+            // The import block already discarded anything it staged, and the outcome is written by ID.
+            return await CompleteSyncWithErrorAsync(syncLog, connection, $"Sync failed: {ex.Message}");
         }
     }
 
@@ -489,7 +558,7 @@ public class BankSyncService : IBankSyncService
 
     /// <summary>
     /// Creates a transaction entity from an import candidate and adds it to the change tracker.
-    /// Does NOT call SaveChangesAsync — caller is responsible for batching saves.
+    /// TransactionRepository.AddAsync saves the row immediately, inside the caller's import transaction.
     /// Returns the transaction and an optional mapping ID that should be recorded after save.
     /// </summary>
     private async Task<(Transaction Transaction, int? MappingIdToRecord)> CreateTransactionFromCandidateAsync(
@@ -551,7 +620,6 @@ public class BankSyncService : IBankSyncService
             UpdatedAt = DateTime.UtcNow
         };
 
-        // Add to change tracker only — SaveChangesAsync is called by the caller in batch
         var addedTransaction = await _transactionRepository.AddAsync(transaction);
 
         return (addedTransaction, mappingIdToRecord);
@@ -565,18 +633,19 @@ public class BankSyncService : IBankSyncService
         BankConnection connection,
         int imported,
         int skipped,
-        CancellationToken ct,
         List<int>? importedTransactionIds = null)
     {
+        // Status bookkeeping runs even when the sync was cancelled, so the log never stays InProgress.
+        var ct = CancellationToken.None;
         syncLog.Status = BankSyncStatus.Completed;
         syncLog.CompletedAt = DateTime.UtcNow;
         syncLog.TransactionsImported = imported;
         syncLog.TransactionsSkipped = skipped;
-        await _syncLogRepository.UpdateAsync(syncLog, ct);
+        await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
 
         connection.LastSyncAt = DateTime.UtcNow;
         connection.LastSyncError = null;
-        await _connectionRepository.UpdateAsync(connection, ct);
+        await _connectionRepository.UpdateSyncStatusAsync(connection.Id, connection.LastSyncAt, null, ct);
 
         return BankSyncResult.Success(
             connection.Id,
@@ -594,16 +663,16 @@ public class BankSyncService : IBankSyncService
     private async Task<BankSyncResult> CompleteSyncWithErrorAsync(
         BankSyncLog syncLog,
         BankConnection connection,
-        string error,
-        CancellationToken ct)
+        string error)
     {
+        var ct = CancellationToken.None;
         syncLog.Status = BankSyncStatus.Failed;
         syncLog.CompletedAt = DateTime.UtcNow;
         syncLog.ErrorMessage = error;
-        await _syncLogRepository.UpdateAsync(syncLog, ct);
+        await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
 
         connection.LastSyncError = error;
-        await _connectionRepository.UpdateAsync(connection, ct);
+        await _connectionRepository.UpdateSyncStatusAsync(connection.Id, null, error, ct);
 
         return BankSyncResult.Failure(connection.Id, syncLog.Id, error, syncLog.StartedAt);
     }

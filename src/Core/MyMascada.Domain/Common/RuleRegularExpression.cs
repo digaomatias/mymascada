@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
+
+[assembly: InternalsVisibleTo("MyMascada.Tests.Unit")]
 
 namespace MyMascada.Domain.Common;
 
@@ -17,6 +20,14 @@ public static class RuleRegularExpression
     private static readonly TimeSpan LinearMatchTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan BacktrackingMatchTimeout = TimeSpan.FromMilliseconds(25);
     private static readonly ConcurrentDictionary<(string Pattern, RegexOptions Options), Regex?> Cache = new();
+    // Lookups stay lock-free; inserts and evictions take this lock so the size check, the clear
+    // and the insert happen as one step and the cache never grows past its cap.
+    private static readonly object CacheWriteLock = new();
+
+    internal const int CacheCapacity = MaxCachedPatterns;
+
+    /// <summary>Number of cached patterns; exposed for tests.</summary>
+    internal static int CachedPatternCount => Cache.Count;
 
     public static bool IsMatch(string input, string pattern, RegexOptions options)
     {
@@ -36,13 +47,23 @@ public static class RuleRegularExpression
 
     private static Regex? GetRegex(string pattern, RegexOptions options)
     {
-        if (Cache.TryGetValue((pattern, options), out var cached))
+        var key = (pattern, options);
+        if (Cache.TryGetValue(key, out var cached))
             return cached;
 
-        if (Cache.Count >= MaxCachedPatterns)
-            Cache.Clear();
+        // Build outside the lock so a slow pattern doesn't block other threads' inserts.
+        var created = Create(pattern, options);
+        lock (CacheWriteLock)
+        {
+            if (Cache.TryGetValue(key, out cached))
+                return cached;
 
-        return Cache.GetOrAdd((pattern, options), static key => Create(key.Pattern, key.Options));
+            if (Cache.Count >= MaxCachedPatterns)
+                Cache.Clear();
+
+            Cache[key] = created;
+            return created;
+        }
     }
 
     private static Regex? Create(string pattern, RegexOptions options)

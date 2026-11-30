@@ -30,6 +30,7 @@ public class MigrateAkahuConnectionCommandHandler
 {
     private const string AkahuProviderId = "akahu";
     private const int MaxMigrationLookbackDays = 365;
+    private const string NoWriteAccessError = "The connection owner no longer has write access to this account";
 
     private readonly IBankConnectionRepository _bankConnectionRepository;
     private readonly IAkahuUserCredentialRepository _credentialRepository;
@@ -37,6 +38,7 @@ public class MigrateAkahuConnectionCommandHandler
     private readonly ITransactionRepository _transactionRepository;
     private readonly ISettingsEncryptionService _encryptionService;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IAccountAccessService _accountAccessService;
     private readonly IApplicationLogger<MigrateAkahuConnectionCommandHandler> _logger;
 
     public MigrateAkahuConnectionCommandHandler(
@@ -46,6 +48,7 @@ public class MigrateAkahuConnectionCommandHandler
         ITransactionRepository transactionRepository,
         ISettingsEncryptionService encryptionService,
         IUnitOfWork unitOfWork,
+        IAccountAccessService accountAccessService,
         IApplicationLogger<MigrateAkahuConnectionCommandHandler> logger)
     {
         _bankConnectionRepository = bankConnectionRepository ?? throw new ArgumentNullException(nameof(bankConnectionRepository));
@@ -54,6 +57,7 @@ public class MigrateAkahuConnectionCommandHandler
         _transactionRepository = transactionRepository ?? throw new ArgumentNullException(nameof(transactionRepository));
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
+        _accountAccessService = accountAccessService ?? throw new ArgumentNullException(nameof(accountAccessService));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -72,6 +76,17 @@ public class MigrateAkahuConnectionCommandHandler
                 "Migrate Akahu connection: BankConnection {ConnectionId} belongs to user {OwnerId}, not requesting user {RequestUserId}",
                 connection.Id, connection.UserId, request.UserId);
             return new MigrateAkahuConnectionResult(false, connection.ExternalAccountId, null, 0, "Bank connection not found");
+        }
+
+        // Migration rewrites the account's transaction IDs, so the connection owner must still be
+        // able to write to the account (owner or accepted Manager share). Checked again, under a
+        // lock, in the transaction that writes.
+        if (!await _accountAccessService.CanModifyAccountAsync(connection.UserId, connection.AccountId))
+        {
+            _logger.LogWarning(
+                "Migrate Akahu connection {ConnectionId}: user {UserId} can no longer modify account {AccountId}",
+                connection.Id, connection.UserId, connection.AccountId);
+            return new MigrateAkahuConnectionResult(false, connection.ExternalAccountId, null, 0, NoWriteAccessError);
         }
 
         var oldExternalAccountId = connection.ExternalAccountId;
@@ -191,25 +206,34 @@ public class MigrateAkahuConnectionCommandHandler
             }
         }
 
-        connection.ExternalAccountId = newAccountId;
-        if (!string.IsNullOrEmpty(migratedAccount.Name))
-        {
-            connection.ExternalAccountName = migratedAccount.Name;
-        }
-        connection.IsActive = true;
-        connection.LastSyncError = null;
-        connection.LastMigratedAt = DateTime.UtcNow;
-        connection.UpdatedAt = DateTime.UtcNow;
-
-        existingSettings.AkahuAccountId = newAccountId;
-        connection.EncryptedSettings = _encryptionService.EncryptSettings(existingSettings);
-
         // Wrap the connection update and transaction remap in a single DB transaction so a
         // failure during remap leaves the connection still pointing at the old ExternalAccountId
         // (which the next sync will retry) rather than at the new one with stale transaction rows.
         var remapped = 0;
         await using (var tx = await _unitOfWork.BeginTransactionAsync(cancellationToken))
         {
+            // The Akahu calls above can take a while; a share revoked meanwhile must stop the writes.
+            if (!await _accountAccessService.LockWriteAccessAsync(connection.UserId, connection.AccountId, cancellationToken))
+            {
+                _logger.LogWarning(
+                    "Migrate Akahu connection {ConnectionId}: user {UserId} lost write access to account {AccountId}",
+                    connection.Id, connection.UserId, connection.AccountId);
+                return new MigrateAkahuConnectionResult(false, oldExternalAccountId, null, 0, NoWriteAccessError);
+            }
+
+            connection.ExternalAccountId = newAccountId;
+            if (!string.IsNullOrEmpty(migratedAccount.Name))
+            {
+                connection.ExternalAccountName = migratedAccount.Name;
+            }
+            connection.IsActive = true;
+            connection.LastSyncError = null;
+            connection.LastMigratedAt = DateTime.UtcNow;
+            connection.UpdatedAt = DateTime.UtcNow;
+
+            existingSettings.AkahuAccountId = newAccountId;
+            connection.EncryptedSettings = _encryptionService.EncryptSettings(existingSettings);
+
             await _bankConnectionRepository.UpdateAsync(connection, cancellationToken);
 
             if (idMap.Count > 0)

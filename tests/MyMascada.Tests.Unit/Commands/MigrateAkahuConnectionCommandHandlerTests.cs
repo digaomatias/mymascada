@@ -76,6 +76,43 @@ public class MigrateAkahuConnectionCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_OwnerCannotWriteToAccount_StopsBeforeCallingAkahu()
+    {
+        var userId = Guid.NewGuid();
+        var ctx = CreateContext(userId, 42, 100);
+        ctx.AccountAccess.CanModifyAccountAsync(userId, 100).Returns(false);
+
+        var result = await ctx.BuildHandler().Handle(new MigrateAkahuConnectionCommand(userId, 42), CancellationToken.None);
+
+        result.Success.Should().BeFalse();
+        await ctx.AkahuApiClient.DidNotReceiveWithAnyArgs().GetAccountsWithCredentialsAsync(default!, default!, default);
+        await ctx.BankConnectionRepository.DidNotReceiveWithAnyArgs().UpdateAsync(default!, default);
+        await ctx.TransactionRepository.DidNotReceiveWithAnyArgs().RemapExternalIdsAsync(default, default!, default);
+    }
+
+    [Fact]
+    public async Task Handle_WriteAccessRevokedDuringAkahuCalls_WritesNothing()
+    {
+        var userId = Guid.NewGuid();
+        var ctx = CreateContext(userId, 42, 100);
+        ctx.AkahuApiClient.GetAccountsWithCredentialsAsync("app_token", "user_token", Arg.Any<CancellationToken>())
+            .Returns(new[] { new AkahuAccountInfo { Id = NewAccountId, Name = "Everyday", Migrated = OldAccountId, Currency = "NZD" } });
+        ctx.AkahuApiClient.GetTransactionsWithCredentialsAsync(
+                "app_token", "user_token", NewAccountId, Arg.Any<DateTime?>(), Arg.Any<DateTime?>(), Arg.Any<CancellationToken>())
+            .Returns(new[] { new BankTransactionDto { ExternalId = NewTxId1, Migrated = OldTxId1, Amount = -10m, Description = "Coffee" } });
+        // The early check passes; the share is revoked before the locked check in the write transaction.
+        ctx.AccountAccess.LockWriteAccessAsync(userId, 100, Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await ctx.BuildHandler().Handle(new MigrateAkahuConnectionCommand(userId, 42), CancellationToken.None);
+
+        result.Success.Should().BeFalse();
+        ctx.Connection!.ExternalAccountId.Should().Be(OldAccountId);
+        await ctx.BankConnectionRepository.DidNotReceiveWithAnyArgs().UpdateAsync(default!, default);
+        await ctx.TransactionRepository.DidNotReceiveWithAnyArgs().RemapExternalIdsAsync(default, default!, default);
+        await ctx.Transaction.DidNotReceiveWithAnyArgs().CommitAsync(default);
+    }
+
+    [Fact]
     public async Task Handle_NoMatchingMigratedAccount_MarksConnectionAwaitingReauth_ReturnsFailure()
     {
         var userId = Guid.NewGuid();
@@ -453,6 +490,9 @@ public class MigrateAkahuConnectionCommandHandlerTests
         var transaction = Substitute.For<IUnitOfWorkTransaction>();
         unitOfWork.BeginTransactionAsync(Arg.Any<CancellationToken>()).Returns(transaction);
         var logger = Substitute.For<IApplicationLogger<MigrateAkahuConnectionCommandHandler>>();
+        var accountAccess = Substitute.For<IAccountAccessService>();
+        accountAccess.CanModifyAccountAsync(userId, accountId).Returns(true);
+        accountAccess.LockWriteAccessAsync(userId, accountId, Arg.Any<CancellationToken>()).Returns(true);
 
         BankConnection? connection = null;
         if (includeConnection)
@@ -498,6 +538,7 @@ public class MigrateAkahuConnectionCommandHandlerTests
             encryptionService,
             unitOfWork,
             transaction,
+            accountAccess,
             logger,
             connection);
     }
@@ -510,6 +551,7 @@ public class MigrateAkahuConnectionCommandHandlerTests
         ISettingsEncryptionService EncryptionService,
         IUnitOfWork UnitOfWork,
         IUnitOfWorkTransaction Transaction,
+        IAccountAccessService AccountAccess,
         IApplicationLogger<MigrateAkahuConnectionCommandHandler> Logger,
         BankConnection? Connection)
     {
@@ -520,6 +562,7 @@ public class MigrateAkahuConnectionCommandHandlerTests
             TransactionRepository,
             EncryptionService,
             UnitOfWork,
+            AccountAccess,
             Logger);
     }
 }

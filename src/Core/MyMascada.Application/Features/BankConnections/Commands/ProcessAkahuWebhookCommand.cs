@@ -277,9 +277,44 @@ public class ProcessAkahuWebhookCommandHandler : IRequestHandler<ProcessAkahuWeb
             return;
         }
 
-        _logger.LogInformation("Akahu transaction delete: removing {Count} transactions", payload.RemovedTransactions.Length);
+        // Delete only inside accounts linked to this Akahu account. The subscription's state is
+        // its user: when present, only that user's connections are touched. During Akahu's
+        // classic-to-official migration a delete can name the new account before the migration job
+        // has stored it; the transaction IDs are Akahu-unique, so then use all of that user's
+        // Akahu connections instead of dropping the delete.
+        IReadOnlyList<Domain.Entities.BankConnection> connections;
+        if (TryParseUserId(payload.State, out var subscriberId))
+        {
+            var subscriberConnections = (await _bankConnectionRepository.GetByUserIdAsync(subscriberId, ct))
+                .Where(c => c.ProviderId == AkahuProviderId)
+                .ToList();
+            var linked = subscriberConnections.Where(c => c.ExternalAccountId == payload.ItemId).ToList();
+            connections = linked.Count > 0 ? linked : subscriberConnections;
+        }
+        else if (!string.IsNullOrEmpty(payload.ItemId))
+        {
+            connections = await _bankConnectionRepository.GetAllByExternalAccountIdAsync(payload.ItemId, AkahuProviderId, ct);
+        }
+        else
+        {
+            _logger.LogWarning("TRANSACTION DELETE webhook has neither state nor item_id; nothing deleted");
+            return;
+        }
 
-        await _transactionRepository.DeleteByExternalIdsAsync(payload.RemovedTransactions, ct);
+        if (connections.Count == 0)
+        {
+            _logger.LogWarning("No bank connection found for Akahu account {AccountId}; nothing deleted", payload.ItemId);
+            return;
+        }
+
+        foreach (var connection in connections)
+        {
+            // Runs under the connection's sync gate and rechecks write access under a lock.
+            var deleted = await _bankSyncService.DeleteProviderTransactionsAsync(connection.Id, payload.RemovedTransactions, ct);
+            _logger.LogInformation(
+                "Akahu transaction delete: removed {Deleted} of {Count} transactions via connection {ConnectionId}",
+                deleted?.ToString() ?? "none (no write access)", payload.RemovedTransactions.Length, connection.Id);
+        }
     }
 
     private async Task<Domain.Entities.BankConnection?> FindConnectionByExternalIdAsync(string? externalAccountId, CancellationToken ct)
