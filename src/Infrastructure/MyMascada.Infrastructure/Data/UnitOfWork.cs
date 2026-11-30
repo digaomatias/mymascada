@@ -34,6 +34,8 @@ public class UnitOfWork : IUnitOfWork
         return new UnitOfWorkTransaction(transaction, _logger);
     }
 
+    public void DiscardPendingChanges() => _context.ChangeTracker.Clear();
+
     private sealed class UnitOfWorkTransaction : IUnitOfWorkTransaction
     {
         private readonly IDbContextTransaction _transaction;

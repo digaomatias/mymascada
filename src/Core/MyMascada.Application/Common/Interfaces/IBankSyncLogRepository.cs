@@ -48,6 +48,12 @@ public interface IBankSyncLogRepository
     Task UpdateAsync(BankSyncLog syncLog, CancellationToken ct = default);
 
     /// <summary>
+    /// Writes the log's outcome columns by ID. Unlike <see cref="UpdateAsync"/> it never attaches
+    /// the log's object graph, so a stale bank connection reachable from the log cannot be saved.
+    /// </summary>
+    Task SaveOutcomeAsync(BankSyncLog syncLog, CancellationToken ct = default);
+
+    /// <summary>
     /// Gets sync statistics for a bank connection.
     /// </summary>
     /// <param name="bankConnectionId">The bank connection ID</param>

@@ -44,9 +44,12 @@ The additional write tools edit account and manual transaction metadata, replace
 An adversarial review of the MCP change found pre-existing gaps that the new tools made easier to reach. These were fixed for both REST and MCP:
 
 - Linking a bank feed, queueing a single-connection sync, and running the sync worker now require write access to the account (owner or accepted Manager share). Before, a Viewer could link their own bank feed to a shared account, and imports continued after a share was revoked.
+- Every bank write that depends on a share rechecks write access inside the transaction that saves it, with `IAccountAccessService.LockWriteAccessAsync`. For a Manager share it takes `FOR SHARE` on the share row, so a revoke or downgrade waits for the write to commit, and a write that starts during an uncommitted revoke is denied once the revoke commits. This covers the Akahu link, sync imports, Akahu reauthorization/migration and `TRANSACTION/DELETE` webhooks. Webhook deletes are limited to the subscribing user's (`state`) connections for the webhook's Akahu account, falling back to all of that user's Akahu connections when the account is not stored yet (Akahu's classic-to-official migration window); before, they matched provider transaction IDs across every account. Deletes run under the same per-connection gate as syncs, so one cannot land between a sync's fetch and its insert.
+- The sync worker re-reads the connection after taking the per-connection gate, and writes the connection's sync status and the sync log's outcome by ID, so it cannot write back a stale connection over a concurrent migration. Rows staged by a failed insert are discarded when the import transaction ends, so no later save writes them outside the lock.
+- Hangfire sync jobs use the server shutdown token (via the existing `PerformContext` parameter, so queued jobs still bind) and throw on shutdown so Hangfire runs them again after the restart. The Akahu webhook stops on application shutdown but not when Akahu stops waiting, since a sync can outlast its timeout. The webhook replay lock now only claims the payload; processing runs outside it, so one slow sync no longer blocks other deliveries. A duplicate that arrives while the first copy is processing gets 503 so Akahu retries it.
 - Syncs of the same connection are serialized in-process, so overlapping manual, sync-all and webhook syncs cannot both pass duplicate detection and import the same provider transaction. This assumes one API instance runs Hangfire and receives webhooks. A database uniqueness constraint on provider transaction identity remains a follow-up.
 - Rule create and update reject categories that belong to another user. `PUT /rules/{id}` returns 404 again for a missing rule, and 400 for an unavailable category.
-- Rule regular expressions run on the linear-time NonBacktracking engine. Existing patterns that need backreferences or lookarounds fall back to the backtracking engine with a 25 ms timeout.
+- Rule regular expressions run on the linear-time NonBacktracking engine. Existing patterns that need backreferences or lookarounds, or the `RightToLeft`/`ECMAScript` options, fall back to the backtracking engine with a 25 ms timeout. The pattern cache's size check, eviction and insert run under one lock, so it stays within its cap under concurrency.
 
 Open findings from the same review, not fixed here:
 
@@ -56,9 +59,8 @@ Open findings from the same review, not fixed here:
 - The `/mcp` Origin check compares against the request's own scheme and host. JWT authentication is the real control. Validate the proxy chain (Cloudflare, nginx-proxy-manager, forwarded headers) before enabling the endpoint in production.
 - Upcoming-bill and budget calculations do work proportional to history rather than the requested page size.
 - Split-total validation messages that include amounts are logged by the MediatR logging behaviour.
-- Write-access checks for bank links and imports run before the provider call, so a share revoked during that call is not seen until the next sync. Akahu reauthorization/migration and transaction-delete webhooks do not yet recheck account write access.
-- Sync serialization does not cover multiple API processes or a relink during a sync; idempotent inserts keyed on account and provider transaction ID are needed.
-- Hangfire sync jobs and the Akahu webhook do not pass a cancellation token to the sync path. Changing the job signatures would break jobs already queued at deploy time, so this needs a compatible migration.
+- Sync serialization does not cover multiple API processes; idempotent inserts keyed on account and provider transaction ID are needed. Adding that unique index needs a check of production data first: existing duplicate rows would make the migration fail, and removing them changes real financial records.
+- Account ownership is not locked during bank writes (only Manager shares are), so a sync that overlaps an account deletion can still insert into the deleted account.
 
 ## Findings from the current code
 

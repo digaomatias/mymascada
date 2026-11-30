@@ -83,6 +83,38 @@ public class BankConnectionRepository : IBankConnectionRepository
     }
 
     /// <inheritdoc />
+    public async Task<BankConnection?> GetCurrentByIdAsync(int id, CancellationToken ct = default)
+    {
+        return await _context.BankConnections
+            .AsNoTracking()
+            .Include(bc => bc.Account)
+            .FirstOrDefaultAsync(bc => bc.Id == id, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task UpdateSyncStatusAsync(int id, DateTime? lastSyncAt, string? lastSyncError, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        await _context.BankConnections
+            .Where(bc => bc.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(bc => bc.LastSyncAt, bc => lastSyncAt ?? bc.LastSyncAt)
+                .SetProperty(bc => bc.LastSyncError, lastSyncError)
+                .SetProperty(bc => bc.UpdatedAt, now), ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<BankConnection>> GetAllByExternalAccountIdAsync(
+        string externalAccountId, string providerId, CancellationToken ct = default)
+    {
+        return await _context.BankConnections
+            .AsNoTracking()
+            .Where(bc => bc.ExternalAccountId == externalAccountId && bc.ProviderId == providerId)
+            .OrderBy(bc => bc.Id)
+            .ToListAsync(ct);
+    }
+
+    /// <inheritdoc />
     public async Task DeleteAsync(int id, CancellationToken ct = default)
     {
         var bankConnection = await _context.BankConnections

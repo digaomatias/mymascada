@@ -29,6 +29,7 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
     private readonly IAccountAccessService _accountAccessService;
     private readonly ISettingsEncryptionService _encryptionService;
     private readonly IBankProviderFactory _providerFactory;
+    private readonly IUnitOfWork _unitOfWork;
     private readonly IApplicationLogger<CompleteAkahuConnectionCommandHandler> _logger;
 
     public CompleteAkahuConnectionCommandHandler(
@@ -39,6 +40,7 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
         IAccountAccessService accountAccessService,
         ISettingsEncryptionService encryptionService,
         IBankProviderFactory providerFactory,
+        IUnitOfWork unitOfWork,
         IApplicationLogger<CompleteAkahuConnectionCommandHandler> logger)
     {
         _akahuApiClient = akahuApiClient ?? throw new ArgumentNullException(nameof(akahuApiClient));
@@ -48,6 +50,7 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
         _accountAccessService = accountAccessService ?? throw new ArgumentNullException(nameof(accountAccessService));
         _encryptionService = encryptionService ?? throw new ArgumentNullException(nameof(encryptionService));
         _providerFactory = providerFactory ?? throw new ArgumentNullException(nameof(providerFactory));
+        _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -160,7 +163,22 @@ public class CompleteAkahuConnectionCommandHandler : IRequestHandler<CompleteAka
             UpdatedAt = DateTime.UtcNow
         };
 
-        var savedConnection = await _bankConnectionRepository.AddAsync(bankConnection, cancellationToken);
+        // Check write access again in the transaction that saves the link, holding a lock on the
+        // share, so a share revoked during the Akahu call above cannot still get a bank feed.
+        BankConnection savedConnection;
+        await using (var transaction = await _unitOfWork.BeginTransactionAsync(cancellationToken))
+        {
+            if (!await _accountAccessService.LockWriteAccessAsync(request.UserId, request.AccountId, cancellationToken))
+            {
+                _logger.LogWarning(
+                    "User {UserId} lost write access to account {AccountId} while linking Akahu",
+                    request.UserId, request.AccountId);
+                throw new ArgumentException($"Account with ID {request.AccountId} not found or does not belong to user");
+            }
+
+            savedConnection = await _bankConnectionRepository.AddAsync(bankConnection, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         _logger.LogInformation(
             "Created bank connection {ConnectionId} for user {UserId}, linking account {AccountId} to Akahu {AkahuAccountId}",

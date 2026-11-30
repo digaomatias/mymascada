@@ -28,6 +28,7 @@ public class AkahuWebhookController : ControllerBase
     private readonly IAkahuWebhookSignatureService _signatureService;
     private readonly IMemoryCache _cache;
     private readonly ILogger<AkahuWebhookController> _logger;
+    private readonly IHostApplicationLifetime _lifetime;
 
     private const string ReplayCachePrefix = "akahu_webhook_";
     private static readonly TimeSpan ReplayWindow = TimeSpan.FromHours(24);
@@ -43,12 +44,14 @@ public class AkahuWebhookController : ControllerBase
         IMediator mediator,
         IAkahuWebhookSignatureService signatureService,
         IMemoryCache cache,
-        ILogger<AkahuWebhookController> logger)
+        ILogger<AkahuWebhookController> logger,
+        IHostApplicationLifetime lifetime)
     {
         _mediator = mediator;
         _signatureService = signatureService;
         _cache = cache;
         _logger = logger;
+        _lifetime = lifetime;
     }
 
     [HttpPost]
@@ -83,43 +86,65 @@ public class AkahuWebhookController : ControllerBase
         var bodyHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)));
         var cacheKey = ReplayCachePrefix + bodyHash;
 
-        await ReplayLock.WaitAsync();
+        // Claim the payload under the lock, then process it outside the lock, so a slow sync
+        // doesn't hold up unrelated deliveries. A copy that arrives while the first is still
+        // processing gets 503, so Akahu retries it later: by then the first copy has either
+        // finished (the retry is acknowledged) or failed and released its claim (the retry runs).
+        await ReplayLock.WaitAsync(HttpContext.RequestAborted);
         try
         {
-            if (_cache.TryGetValue(cacheKey, out _))
+            if (_cache.TryGetValue(cacheKey, out bool processed))
             {
-                _logger.LogWarning("Akahu webhook replay detected, ignoring duplicate payload");
-                return Ok();
-            }
-
-            // Parse and process — always return 200 to prevent Akahu retries
-            try
-            {
-                var payload = JsonSerializer.Deserialize<AkahuWebhookPayload>(body, JsonOptions);
-                if (payload == null)
+                if (processed)
                 {
-                    _logger.LogWarning("Failed to deserialize Akahu webhook payload");
+                    _logger.LogWarning("Akahu webhook replay detected, ignoring duplicate payload");
                     return Ok();
                 }
 
-                _logger.LogInformation("Akahu webhook received: {Type}/{Code}", payload.WebhookType, payload.WebhookCode);
-
-                await _mediator.Send(new ProcessAkahuWebhookCommand(payload));
-
-                // Mark as processed only after the handler completes successfully.
-                _cache.Set(cacheKey, true, ReplayWindow);
-            }
-            catch (Exception ex)
-            {
-                // Log but don't throw — return 200 to prevent Akahu from retrying
-                _logger.LogError(ex, "Error processing Akahu webhook");
+                _logger.LogInformation("Akahu webhook duplicate arrived while the first copy is processing; asking Akahu to retry");
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
 
-            return Ok();
+            _cache.Set(cacheKey, false, ReplayWindow);
         }
         finally
         {
             ReplayLock.Release();
         }
+
+        // Parse and process — always return 200 to prevent Akahu retries
+        try
+        {
+            var payload = JsonSerializer.Deserialize<AkahuWebhookPayload>(body, JsonOptions);
+            if (payload == null)
+            {
+                _logger.LogWarning("Failed to deserialize Akahu webhook payload");
+                _cache.Set(cacheKey, true, ReplayWindow);
+                return Ok();
+            }
+
+            _logger.LogInformation("Akahu webhook received: {Type}/{Code}", payload.WebhookType, payload.WebhookCode);
+
+            // Keep going if Akahu stops waiting: a sync can outlast its timeout. Stop only on shutdown.
+            await _mediator.Send(new ProcessAkahuWebhookCommand(payload), _lifetime.ApplicationStopping);
+
+            _cache.Set(cacheKey, true, ReplayWindow);
+        }
+        catch (OperationCanceledException) when (_lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            // Shutdown interrupted the work: release the claim and ask Akahu to deliver it again.
+            _cache.Remove(cacheKey);
+            _logger.LogWarning("Akahu webhook processing interrupted by shutdown; asking Akahu to retry");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (Exception ex)
+        {
+            // Only a payload that was fully processed counts as seen.
+            _cache.Remove(cacheKey);
+            // Log but don't throw — return 200 to prevent Akahu from retrying
+            _logger.LogError(ex, "Error processing Akahu webhook");
+        }
+
+        return Ok();
     }
 }

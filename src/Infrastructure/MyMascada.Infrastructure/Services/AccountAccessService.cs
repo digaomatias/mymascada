@@ -63,6 +63,31 @@ public class AccountAccessService : IAccountAccessService
                 s.Role == AccountShareRole.Manager);
     }
 
+    public async Task<bool> LockWriteAccessAsync(Guid userId, int accountId, CancellationToken cancellationToken = default)
+    {
+        if (_context.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("LockWriteAccessAsync must run inside a database transaction.");
+
+        // Ownership never moves to another user, so the owner needs no lock. Read it fresh rather
+        // than from the per-request cache.
+        if (await _context.Accounts.AnyAsync(a => a.Id == accountId && a.UserId == userId, cancellationToken))
+            return true;
+
+        // FOR SHARE makes a concurrent revoke or role change (an UPDATE of this row) wait until our
+        // transaction ends. If one committed first, PostgreSQL re-checks the WHERE clause against
+        // the new row version and returns nothing. Shared locks don't block each other, so
+        // concurrent syncs into the same account don't serialize on this row.
+        var accepted = (int)AccountShareStatus.Accepted;
+        var manager = (int)AccountShareRole.Manager;
+        var lockedShares = await _context.Database.SqlQuery<int>($@"
+            SELECT ""Id"" AS ""Value"" FROM ""AccountShares""
+            WHERE ""AccountId"" = {accountId} AND ""SharedWithUserId"" = {userId}
+              AND ""Status"" = {accepted} AND ""Role"" = {manager} AND ""IsDeleted"" = false
+            FOR SHARE").ToListAsync(cancellationToken);
+
+        return lockedShares.Count > 0;
+    }
+
     public async Task<bool> IsOwnerAsync(Guid userId, int accountId)
     {
         var ownedIds = await GetOwnedAccountIdsAsync(userId);

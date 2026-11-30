@@ -169,10 +169,19 @@ public class TransactionRepository : ITransactionRepository
 
     public async Task<Transaction> AddAsync(Transaction transaction)
     {
-        await _context.Transactions.AddAsync(transaction);
-        await _context.SaveChangesAsync();
-
-
+        var entry = await _context.Transactions.AddAsync(transaction);
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch
+        {
+            // EF keeps a row whose insert failed staged as Added, so the next save would try it
+            // again. Callers that skip the failed row (the bank import does) must not have it
+            // written later, so stop tracking it before rethrowing.
+            entry.State = EntityState.Detached;
+            throw;
+        }
 
         return transaction;
     }
@@ -191,15 +200,15 @@ public class TransactionRepository : ITransactionRepository
         await _context.SaveChangesAsync();
     }
 
-    public async Task DeleteByExternalIdsAsync(IEnumerable<string> externalIds, CancellationToken ct = default)
+    public async Task<int> DeleteByExternalIdsAsync(int accountId, IEnumerable<string> externalIds, CancellationToken ct = default)
     {
-        var idList = externalIds.ToList();
+        var idList = externalIds.Where(id => !string.IsNullOrEmpty(id)).Distinct().ToList();
         if (idList.Count == 0)
-            return;
+            return 0;
 
         var now = DateTime.UtcNow;
-        await _context.Transactions
-            .Where(t => t.ExternalId != null && idList.Contains(t.ExternalId) && !t.IsDeleted)
+        return await _context.Transactions
+            .Where(t => t.AccountId == accountId && t.ExternalId != null && idList.Contains(t.ExternalId) && !t.IsDeleted)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(t => t.IsDeleted, true)
                 .SetProperty(t => t.DeletedAt, now), ct);

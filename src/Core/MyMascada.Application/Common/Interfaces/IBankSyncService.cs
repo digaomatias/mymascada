@@ -26,4 +26,12 @@ public interface IBankSyncService
     /// <param name="ct">Cancellation token</param>
     /// <returns>Collection of sync results, one per connection</returns>
     Task<IEnumerable<BankSyncResult>> SyncAllConnectionsAsync(Guid userId, BankSyncType syncType, CancellationToken ct = default);
+
+    /// <summary>
+    /// Soft-deletes the connection's imported transactions that the provider removed. Runs under
+    /// the same per-connection gate as a sync, so a delete cannot slip between a sync's fetch and
+    /// its insert, and only while the connection owner can still write to the account.
+    /// </summary>
+    /// <returns>The number deleted, or null when the connection is gone or the owner lost write access.</returns>
+    Task<int?> DeleteProviderTransactionsAsync(int bankConnectionId, IReadOnlyCollection<string> externalIds, CancellationToken ct = default);
 }

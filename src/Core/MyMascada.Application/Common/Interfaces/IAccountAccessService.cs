@@ -24,6 +24,14 @@ public interface IAccountAccessService
     Task<bool> CanModifyAccountAsync(Guid userId, int accountId);
 
     /// <summary>
+    /// Checks write access like <see cref="CanModifyAccountAsync"/> and, for a Manager share,
+    /// locks the share row until the current database transaction ends, so the share cannot be
+    /// revoked or downgraded between this check and the writes that depend on it. Must be called
+    /// inside a transaction started with <see cref="IUnitOfWork"/>; the writes must run in it too.
+    /// </summary>
+    Task<bool> LockWriteAccessAsync(Guid userId, int accountId, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Checks if the user is the account owner (Account.UserId == userId).
     /// Used for operations like account deletion, bank connection management, and sharing management.
     /// </summary>

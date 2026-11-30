@@ -665,6 +665,8 @@ public class RecurringTransactionProcessingServiceTests
             IsolationLevel isolationLevel, CancellationToken cancellationToken = default) =>
             BeginTransactionAsync(cancellationToken);
 
+        public void DiscardPendingChanges() => Events.Add("discard");
+
         public Task<IUnitOfWorkTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default)
         {
             Events.Add("begin");

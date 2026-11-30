@@ -70,6 +70,14 @@ public class BankSyncJobService : IBankSyncJobService
         return _tracker.GetStatus(jobId, userId);
     }
 
+    /// <summary>
+    /// Hangfire injects <see cref="PerformContext"/> into the existing job signature, so jobs
+    /// queued before this change still bind. Its shutdown token stops a sync, including one
+    /// waiting for another sync of the same connection, when the server shuts down.
+    /// </summary>
+    private static CancellationToken ShutdownToken(PerformContext? performContext) =>
+        performContext?.CancellationToken?.ShutdownToken ?? CancellationToken.None;
+
     [AutomaticRetry(Attempts = 0)]
     public async Task ProcessConnectionSyncJobAsync(
         string trackingId,
@@ -78,16 +86,24 @@ public class BankSyncJobService : IBankSyncJobService
         PerformContext? performContext = null)
     {
         _tracker.MarkRunning(trackingId);
+        var shutdown = ShutdownToken(performContext);
 
         try
         {
-            var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual);
+            var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
 
+            // Publish committed imports first: a rerun would see them as duplicates and never
+            // publish them, so their categorization would be skipped.
             if (result.IsSuccess && result.ImportedTransactionIds.Any())
             {
                 await _mediator.Publish(
                     new TransactionsCreatedEvent(result.ImportedTransactionIds, userId));
             }
+
+            // A sync stopped by shutdown reports a failure result; throw so Hangfire runs the job
+            // again after the restart instead of recording it as done.
+            if (!result.IsSuccess)
+                shutdown.ThrowIfCancellationRequested();
 
             _tracker.RecordConnectionResult(trackingId, result);
             _tracker.MarkCompleted(trackingId, result.IsSuccess ? BankSyncJobTerminalStatus.Succeeded : BankSyncJobTerminalStatus.Failed);
@@ -110,18 +126,26 @@ public class BankSyncJobService : IBankSyncJobService
         _tracker.MarkRunning(trackingId);
 
         var hadErrors = false;
+        var shutdown = ShutdownToken(performContext);
 
         foreach (var connectionId in connectionIds)
         {
+            // On shutdown, throw so Hangfire runs the job again after the restart. Re-syncing the
+            // connections already done is safe: duplicate detection skips what they imported.
+            shutdown.ThrowIfCancellationRequested();
             try
             {
-                var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual);
+                var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
 
+                // Publish committed imports before honouring shutdown (see the single-connection job).
                 if (result.IsSuccess && result.ImportedTransactionIds.Any())
                 {
                     await _mediator.Publish(
                         new TransactionsCreatedEvent(result.ImportedTransactionIds, userId));
                 }
+
+                if (!result.IsSuccess)
+                    shutdown.ThrowIfCancellationRequested();
 
                 _tracker.RecordConnectionResult(trackingId, result);
 
@@ -130,7 +154,7 @@ public class BankSyncJobService : IBankSyncJobService
                     hadErrors = true;
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!shutdown.IsCancellationRequested)
             {
                 hadErrors = true;
                 _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");

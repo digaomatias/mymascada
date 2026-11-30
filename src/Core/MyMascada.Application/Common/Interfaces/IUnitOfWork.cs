@@ -23,6 +23,12 @@ public interface IUnitOfWork
     /// or the transaction will be rolled back when the returned scope is disposed.
     /// </summary>
     Task<IUnitOfWorkTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Discards every pending (unsaved) change in this unit of work, so a later save cannot
+    /// write entities staged by an operation that failed or was rolled back.
+    /// </summary>
+    void DiscardPendingChanges();
 }
 
 /// <summary>
