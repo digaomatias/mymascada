@@ -130,6 +130,13 @@ public class AkahuWebhookController : ControllerBase
 
             _cache.Set(cacheKey, true, ReplayWindow);
         }
+        catch (OperationCanceledException) when (_lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            // Shutdown interrupted the work: release the claim and ask Akahu to deliver it again.
+            _cache.Remove(cacheKey);
+            _logger.LogWarning("Akahu webhook processing interrupted by shutdown; asking Akahu to retry");
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
         catch (Exception ex)
         {
             // Only a payload that was fully processed counts as seen.

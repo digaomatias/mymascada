@@ -169,10 +169,19 @@ public class TransactionRepository : ITransactionRepository
 
     public async Task<Transaction> AddAsync(Transaction transaction)
     {
-        await _context.Transactions.AddAsync(transaction);
-        await _context.SaveChangesAsync();
-
-
+        var entry = await _context.Transactions.AddAsync(transaction);
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch
+        {
+            // EF keeps a row whose insert failed staged as Added, so the next save would try it
+            // again. Callers that skip the failed row (the bank import does) must not have it
+            // written later, so stop tracking it before rethrowing.
+            entry.State = EntityState.Detached;
+            throw;
+        }
 
         return transaction;
     }

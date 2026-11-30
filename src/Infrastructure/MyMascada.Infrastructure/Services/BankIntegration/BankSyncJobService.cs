@@ -91,15 +91,19 @@ public class BankSyncJobService : IBankSyncJobService
         try
         {
             var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
-            // A sync stopped by shutdown reports a failure result; throw so Hangfire runs the job
-            // again after the restart instead of recording it as done.
-            shutdown.ThrowIfCancellationRequested();
 
+            // Publish committed imports first: a rerun would see them as duplicates and never
+            // publish them, so their categorization would be skipped.
             if (result.IsSuccess && result.ImportedTransactionIds.Any())
             {
                 await _mediator.Publish(
                     new TransactionsCreatedEvent(result.ImportedTransactionIds, userId));
             }
+
+            // A sync stopped by shutdown reports a failure result; throw so Hangfire runs the job
+            // again after the restart instead of recording it as done.
+            if (!result.IsSuccess)
+                shutdown.ThrowIfCancellationRequested();
 
             _tracker.RecordConnectionResult(trackingId, result);
             _tracker.MarkCompleted(trackingId, result.IsSuccess ? BankSyncJobTerminalStatus.Succeeded : BankSyncJobTerminalStatus.Failed);
@@ -132,13 +136,16 @@ public class BankSyncJobService : IBankSyncJobService
             try
             {
                 var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
-                shutdown.ThrowIfCancellationRequested();
 
+                // Publish committed imports before honouring shutdown (see the single-connection job).
                 if (result.IsSuccess && result.ImportedTransactionIds.Any())
                 {
                     await _mediator.Publish(
                         new TransactionsCreatedEvent(result.ImportedTransactionIds, userId));
                 }
+
+                if (!result.IsSuccess)
+                    shutdown.ThrowIfCancellationRequested();
 
                 _tracker.RecordConnectionResult(trackingId, result);
 
