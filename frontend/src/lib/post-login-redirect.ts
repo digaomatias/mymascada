@@ -24,13 +24,20 @@ export function loginPathForConsent(id: string): string {
   return `/auth/login?consent=${encodeURIComponent(id)}`;
 }
 
-export function rememberPendingConsent(id: string | null | undefined): void {
+/**
+ * @param serverExpiresAt The request's expiry from the API (epoch ms) when known; otherwise the
+ * lifetime counts from when this browser first saw the request.
+ */
+export function rememberPendingConsent(id: string | null | undefined, serverExpiresAt?: number): void {
   if (typeof window === 'undefined') return;
   if (isConsentId(id)) {
+    const known = serverExpiresAt !== undefined && Number.isFinite(serverExpiresAt);
     // Keep the expiry from when this request was first seen, even once it has passed: reloading
     // the login page must not give an expired request a new lifetime.
-    if (readStored()?.id === id) return;
-    window.sessionStorage.setItem(KEY, JSON.stringify({ id, expiresAt: Date.now() + LIFETIME_MS }));
+    const stored = readStored();
+    if (stored?.id === id && (!known || stored.expiresAt <= serverExpiresAt!)) return;
+    const expiresAt = known ? serverExpiresAt! : Date.now() + LIFETIME_MS;
+    window.sessionStorage.setItem(KEY, JSON.stringify({ id, expiresAt }));
   } else {
     window.sessionStorage.removeItem(KEY);
   }

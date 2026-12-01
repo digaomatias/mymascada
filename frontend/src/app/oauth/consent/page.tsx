@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useTranslations } from 'next-intl';
@@ -61,8 +61,9 @@ function ConsentContent() {
   const validId = isConsentId(interaction);
 
   // The request currently on screen, read after awaits so a late answer for another one is ignored.
+  // Updated during commit (layout effect), before any pending response can be handled.
   const shownInteraction = useRef(interaction);
-  useEffect(() => {
+  useLayoutEffect(() => {
     shownInteraction.current = interaction;
   }, [interaction]);
 
@@ -126,7 +127,8 @@ function ConsentContent() {
 
   const switchAccount = async () => {
     if (!isConsentId(interaction)) return;
-    rememberPendingConsent(interaction);
+    // The server's expiry for this request, so an abandoned switch never outlives it.
+    rememberPendingConsent(interaction, request ? Date.parse(request.expiresAt) : undefined);
     await logout();
     router.replace(loginPathForConsent(interaction));
   };
