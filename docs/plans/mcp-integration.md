@@ -1,6 +1,6 @@
 # MCP integration for MyMascada
 
-Status: phase 1 (authenticated MCP endpoint) implemented, verified locally, and enabled in production at `https://api.mymascada.com/mcp` (`Mcp__Enabled` in `deploy/mordor/docker-compose.yml`). The endpoint is off by default elsewhere outside Development. Dependency upgrades shipped separately in #348. Client account linking remains pending: the only credential today is a 15-minute access JWT.
+Status: phase 1 (authenticated MCP endpoint) implemented and verified locally. Production is configured to serve it at `https://api.mymascada.com/mcp` (`Mcp__Enabled` in `deploy/mordor/docker-compose.yml`); the deploy log and an unauthenticated request returning 401 show whether a given deploy picked it up. The endpoint is off by default elsewhere outside Development. Dependency upgrades shipped separately in #348. Client account linking remains pending: the only credential today is a 15-minute access JWT.
 Reviewed: 2026-11-30 (Pacific/Auckland).
 
 ## Goal
