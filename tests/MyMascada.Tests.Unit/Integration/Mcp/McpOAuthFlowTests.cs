@@ -205,10 +205,61 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
             .TryGetProperty("access_token", out _).Should().BeTrue();
     }
 
+    [Fact]
+    public async Task LocalAppWithItsOwnCallbackPathCanSignIn()
+    {
+        // OpenBot listens on 127.0.0.1 with its own path rather than /callback.
+        var client = await RegisterAsync("http://127.0.0.1:28417/mcp-auth");
+        (await ConnectAsync(client, "http://127.0.0.1:28417/mcp-auth", allowChanges: false))
+            .TryGetProperty("access_token", out _).Should().BeTrue();
+        (await ConnectAsync(client, "http://127.0.0.1:28500/mcp-auth", allowChanges: false))
+            .TryGetProperty("access_token", out _).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("http://localhost:5000/callback")]
+    [InlineData("http://127.0.0.1:5000/oauth/v1/mcp/done")]
+    [InlineData("http://localhost:5000/a.b_c~d-e")]
+    public async Task RegistrationAcceptsPlainLoopbackPaths(string redirect)
+    {
+        using var http = _server.CreateClient();
+        using var response = await http.PostAsJsonAsync("/oauth/register",
+            new Dictionary<string, object> { ["redirect_uris"] = new[] { redirect }, ["client_name"] = "x" });
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task LoopbackClientCannotSwitchToAnotherPath()
+    {
+        var client = await RegisterAsync("http://127.0.0.1:28417/mcp-auth");
+        using var http = _server.CreateClient();
+        using var response = await http.GetAsync(
+            AuthorizeUrl(client, "http://127.0.0.1:28417/elsewhere", Pkce().Challenge, "state-x"));
+        // OpenIddict refuses an unregistered redirect without redirecting anywhere, and no consent starts.
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        response.Headers.Location.Should().BeNull();
+        response.Headers.Contains("Set-Cookie").Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("https://evil.example/callback")]
-    [InlineData("http://localhost:5000/other")]
+    [InlineData("http://evil.example:5000/callback")]
     [InlineData("http://LOCALHOST:5000/callback")]
+    [InlineData("http://localhost/callback")]
+    [InlineData("http://localhost:5000/")]
+    [InlineData("http://localhost:5000/a/../callback")]
+    [InlineData("http://localhost:5000/callback?x=1")]
+    [InlineData("http://localhost:5000/callback#x")]
+    [InlineData("http://user@localhost:5000/callback")]
+    [InlineData("http://localhost:5000/call%20back")]
+    [InlineData("http://localhost:5000/callback/")]
+    [InlineData("http://localhost:5000//callback")]
+    [InlineData("http://localhost:5000/a%2Fb")]
+    [InlineData("http://localhost:5000/%2e%2e/callback")]
+    [InlineData("http://localhost:5000\\callback")]
+    [InlineData("http://[::1]:5000/callback")]
+    [InlineData("http://localhost:5000/a/b/c/d/e")]
+    [InlineData("http://localhost:5000/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     [InlineData("https://claude.ai/api/mcp/auth_callback?x=1")]
     public async Task RegistrationRejectsOtherRedirects(string redirect)
     {
