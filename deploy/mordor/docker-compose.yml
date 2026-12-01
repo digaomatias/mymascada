@@ -76,6 +76,9 @@ services:
       Akahu__RedirectUri: https://app.mymascada.com/settings/bank-connections/callback
       Akahu__OAuthBaseUrl: https://next.oauth.akahu.nz
       LLM__OpenAI__Model: gpt-4o-mini
+      # MCP endpoint (https://api.mymascada.com/mcp). Every request needs a
+      # MyMascada access JWT; see docs/plans/mcp-integration.md.
+      Mcp__Enabled: "true"
     volumes:
       # Data Protection keys. Encrypted user settings (AI keys, bank tokens,
       # Telegram tokens) are unreadable without them - back this volume up.
