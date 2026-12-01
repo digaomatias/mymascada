@@ -538,6 +538,9 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
         response.StatusCode.Should().Be(HttpStatusCode.Redirect, await response.Content.ReadAsStringAsync());
         var location = response.Headers.Location!;
         location.GetLeftPart(UriPartial.Path).Should().Be(Frontend + "/oauth/consent");
+        // The page learns the request's server-side expiry so a resumed sign-in never outlives it.
+        var expires = DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(HttpUtility.ParseQueryString(location.Query)["expires"]!));
+        expires.Should().BeCloseTo(DateTimeOffset.UtcNow + ConsentInteractionStore.Lifetime, TimeSpan.FromSeconds(30));
         var cookie = response.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith("mm_oauth_"));
         cookie.ToLowerInvariant().Should().Contain("httponly").And.Contain("samesite=lax");
         return (HttpUtility.ParseQueryString(location.Query)["interaction"]!, cookie.Split(';')[0]);

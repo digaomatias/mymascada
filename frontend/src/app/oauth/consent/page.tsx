@@ -70,7 +70,9 @@ function ConsentContent() {
   useEffect(() => {
     if (!isConsentId(interaction) || authLoading) return;
     if (!isAuthenticated) {
-      rememberPendingConsent(interaction);
+      // The API puts the request's own expiry in the URL; resume it after sign-in only until then.
+      const expires = Number(searchParams.get('expires'));
+      rememberPendingConsent(interaction, Number.isFinite(expires) && expires > 0 ? expires : undefined);
       router.replace(loginPathForConsent(interaction));
       return;
     }
@@ -96,7 +98,7 @@ function ConsentContent() {
           allowChanges: false,
         });
       });
-  }, [interaction, reloads, authLoading, isAuthenticated, router]);
+  }, [interaction, reloads, authLoading, isAuthenticated, router, searchParams]);
 
   const decide = async (approve: boolean) => {
     if (!isConsentId(interaction) || !request || status !== 'ready') return;

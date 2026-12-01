@@ -22,7 +22,7 @@ public sealed class ConsentInteractionStore
 
     public ConsentInteractionStore(ApplicationDbContext db) => _db = db;
 
-    public async Task<(string Handle, string BindingSecret)> CreateAsync(
+    public async Task<(string Handle, string BindingSecret, DateTime ExpiresAt)> CreateAsync(
         string clientId, string requestQuery, IEnumerable<string> requestedScopes, CancellationToken ct)
     {
         var handle = NewSecret();
@@ -40,7 +40,7 @@ public sealed class ConsentInteractionStore
             ExpiresAt = now + Lifetime
         });
         await _db.SaveChangesAsync(ct);
-        return (handle, binding);
+        return (handle, binding, now + Lifetime);
     }
 
     public Task<int> CountLiveAsync(string clientId, CancellationToken ct)

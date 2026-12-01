@@ -77,7 +77,7 @@ public sealed class OAuthController : Controller
         if (await _interactions.CountLiveAsync(request.ClientId!, ct) >= ConsentInteractionStore.MaxLivePerClient)
             return Deny(Errors.TemporarilyUnavailable, "Too many open sign-in requests for this app. Try again shortly.");
 
-        var (handle, binding) = await _interactions.CreateAsync(request.ClientId!, query, request.GetScopes(), ct);
+        var (handle, binding, expiresAt) = await _interactions.CreateAsync(request.ClientId!, query, request.GetScopes(), ct);
 
         // Binds the consent to this browser: the continuation must come back with this cookie,
         // so a consent link forwarded to someone else cannot finish the sign-in.
@@ -91,7 +91,9 @@ public sealed class OAuthController : Controller
             IsEssential = true
         });
 
-        var consent = new Uri(_urls.Frontend, "oauth/consent?interaction=" + Uri.EscapeDataString(handle));
+        // The expiry (not secret) lets the page remember the request across sign-in for exactly as long as it lives.
+        var consent = new Uri(_urls.Frontend, "oauth/consent?interaction=" + Uri.EscapeDataString(handle) +
+            "&expires=" + new DateTimeOffset(expiresAt, TimeSpan.Zero).ToUnixTimeMilliseconds());
         return Redirect(consent.AbsoluteUri);
     }
 
