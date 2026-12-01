@@ -1,6 +1,6 @@
 # MCP integration for MyMascada
 
-Status: phase 1 (authenticated MCP endpoint) implemented and verified locally. The endpoint is off by default outside Development. Dependency upgrades shipped separately in #348. ChatGPT account linking and production enablement remain pending.
+Status: phase 1 (authenticated MCP endpoint) implemented and verified locally. Production is configured to serve it at `https://api.mymascada.com/mcp` (`Mcp__Enabled` in `deploy/mordor/docker-compose.yml`); the deploy log and an unauthenticated request returning 401 show whether a given deploy picked it up. The endpoint is off by default elsewhere outside Development. Dependency upgrades shipped separately in #348. Client account linking remains pending: the only credential today is a 15-minute access JWT.
 Reviewed: 2026-11-30 (Pacific/Auckland).
 
 ## Goal
@@ -56,7 +56,7 @@ Open findings from the same review, not fixed here:
 - A transfer leg's default description names the counterparty account, which a Viewer of only one side can read. This also applies to REST.
 - Bank imports do not count against the monthly transaction quota. This also applies to REST.
 - Budgets have no stored currency. MCP budget edits require that accessible accounts use exactly one currency, but allocation amounts are reinterpreted if that currency changes.
-- The `/mcp` Origin check compares against the request's own scheme and host. JWT authentication is the real control. Validate the proxy chain (Cloudflare, nginx-proxy-manager, forwarded headers) before enabling the endpoint in production.
+- The `/mcp` Origin check compares against the request's own scheme and host, after forwarded headers are applied (trusted only from 172.16.0.0/12, the Docker network nginx-proxy-manager uses). If the proxy chain did not restore the https scheme, the check would reject browser requests rather than admit them. JWT authentication is the real control. Server-side clients send no Origin header.
 - Upcoming-bill and budget calculations do work proportional to history rather than the requested page size.
 - Split-total validation messages that include amounts are logged by the MediatR logging behaviour.
 - Sync serialization does not cover multiple API processes; idempotent inserts keyed on account and provider transaction ID are needed. Adding that unique index needs a check of production data first: existing duplicate rows would make the migration fail, and removing them changes real financial records.
