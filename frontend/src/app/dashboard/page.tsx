@@ -6,6 +6,7 @@ import { useEffect, useRef, Suspense } from 'react';
 import { toast } from 'sonner';
 import { AppLayout } from '@/components/app-layout';
 import { apiClient } from '@/lib/api-client';
+import { consumePostLoginRedirect } from '@/lib/post-login-redirect';
 import { DashboardProvider } from '@/contexts/dashboard-context';
 import { DashboardHeader } from '@/components/dashboard/dashboard-header';
 import { DashboardTemplateRenderer } from '@/components/dashboard/dashboard-template-renderer';
@@ -37,7 +38,7 @@ function DashboardContent() {
       .then((success) => {
         if (success) {
           toast.success(tToasts('signedIn'));
-          router.replace('/dashboard');
+          router.replace(consumePostLoginRedirect() ?? '/dashboard');
         } else {
           toast.error(tToasts('error.generic'));
           router.push('/auth/login');

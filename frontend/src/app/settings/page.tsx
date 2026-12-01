@@ -21,7 +21,8 @@ import {
   ChatBubbleBottomCenterTextIcon,
   PresentationChartBarIcon,
   CreditCardIcon,
-  InformationCircleIcon
+  InformationCircleIcon,
+  LinkIcon
 } from '@heroicons/react/24/outline';
 import { useLocale } from '@/contexts/locale-context';
 import { useTranslations } from 'next-intl';
@@ -61,6 +62,12 @@ const settingsItems: SettingsItem[] = [
     href: '/settings/telegram',
     icon: ChatBubbleBottomCenterTextIcon,
     labelKey: 'telegram',
+  },
+  {
+    href: '/settings/connected-apps',
+    icon: LinkIcon,
+    labelKey: 'connectedApps',
+    featureFlag: 'connectedApps',
   },
   {
     href: '/settings/privacy',

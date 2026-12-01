@@ -187,8 +187,23 @@ builder.Services.AddTelegramServices();
 builder.Services.AddBillingServices(builder.Configuration);
 // MCP endpoint: on by default only in Development; set Mcp__Enabled=true to expose it elsewhere.
 var mcpEnabled = McpServiceExtensions.IsEnabled(builder.Configuration, builder.Environment);
+// Connected-app grants are always revocable (password change, account deletion); the OAuth server
+// that issues them, and its endpoints, exist only while MCP is enabled.
+builder.Services.AddConnectedAppGrantStore();
 if (mcpEnabled)
-    builder.Services.AddMyMascadaMcp();
+{
+    var oauthUrls = MyMascada.WebAPI.OAuth.McpOAuthUrls.From(builder.Configuration, builder.Environment);
+    builder.Services.AddMyMascadaOAuthServer(oauthUrls, keysDirectory, allowInsecureHttp: isLocalDev);
+    builder.Services.AddMyMascadaMcp(oauthUrls,
+        McpServiceExtensions.AllowsWebTokens(builder.Configuration, builder.Environment));
+}
+else
+{
+    builder.Services.AddControllers().ConfigureApplicationPartManager(manager =>
+        manager.FeatureProviders.Add(new MyMascada.WebAPI.OAuth.ExcludeControllersFeatureProvider(
+            typeof(MyMascada.WebAPI.Controllers.OAuthController),
+            typeof(MyMascada.WebAPI.Controllers.ConnectedAppsController))));
+}
 
 // Sentry — only if SENTRY_DSN is configured
 var sentryDsn = builder.Configuration["SENTRY_DSN"];
@@ -503,6 +518,18 @@ recurringJobManager.AddOrUpdate<MyMascada.Application.BackgroundJobs.IRuleSugges
     "weekly-rule-suggestion-generation",
     service => service.ProcessAllUsersAsync(default),
     Hangfire.Cron.Weekly(DayOfWeek.Sunday, 4, 0)); // Run weekly on Sunday at 4:00 AM
+
+if (mcpEnabled)
+{
+    recurringJobManager.AddOrUpdate<MyMascada.WebAPI.OAuth.IOAuthMaintenanceJob>(
+        "oauth-maintenance",
+        service => service.RunAsync(CancellationToken.None),
+        Hangfire.Cron.Daily(4, 30)); // Run daily at 4:30 AM
+}
+else
+{
+    recurringJobManager.RemoveIfExists("oauth-maintenance");
+}
 
 // One-time backfill job to populate history from existing categorized transactions.
 // Only enqueue if the history table is empty and there are categorized transactions to backfill.

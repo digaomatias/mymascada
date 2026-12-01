@@ -1,0 +1,226 @@
+'use client';
+
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useTranslations } from 'next-intl';
+import {
+  ArrowTopRightOnSquareIcon,
+  CheckCircleIcon,
+  ComputerDesktopIcon,
+  ExclamationCircleIcon,
+  ExclamationTriangleIcon,
+  EyeIcon,
+  PencilSquareIcon,
+} from '@heroicons/react/24/outline';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { AppIcon } from '@/components/app-icon';
+import { useAuth } from '@/contexts/auth-context';
+import { apiClient, ConnectedAppConsentRequest } from '@/lib/api-client';
+import { redirectToUrl } from '@/lib/navigation-utils';
+import {
+  forgetPendingConsent,
+  isConsentId,
+  loginPathForConsent,
+  rememberPendingConsent,
+} from '@/lib/post-login-redirect';
+
+type Status = 'loading' | 'ready' | 'submitting' | 'unavailable' | 'otherBrowser' | 'error';
+
+function ConsentContent() {
+  const t = useTranslations('connectedApps.consent');
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { isAuthenticated, isLoading: authLoading, logout } = useAuth();
+
+  const interaction = searchParams.get('interaction');
+  const [status, setStatus] = useState<Status>('loading');
+  const [request, setRequest] = useState<ConnectedAppConsentRequest | null>(null);
+  const [allowChanges, setAllowChanges] = useState(false);
+  // Which request (and how many reloads) the current description belongs to.
+  const loadedFor = useRef<string | null>(null);
+  const [reloads, setReloads] = useState(0);
+
+  const validId = isConsentId(interaction);
+
+  useEffect(() => {
+    if (!isConsentId(interaction) || authLoading) return;
+    if (!isAuthenticated) {
+      rememberPendingConsent(interaction);
+      router.replace(loginPathForConsent(interaction));
+      return;
+    }
+    const key = `${interaction}#${reloads}`;
+    if (loadedFor.current === key) return;
+    loadedFor.current = key;
+
+    apiClient
+      .describeConnectedAppConsent(interaction)
+      .then((described) => {
+        forgetPendingConsent();
+        setRequest(described);
+        setAllowChanges(false);
+        setStatus('ready');
+      })
+      .catch((error: { status?: number }) => {
+        setStatus(
+          error?.status === 404 ? 'unavailable' : error?.status === 403 ? 'otherBrowser' : 'error'
+        );
+      });
+  }, [interaction, reloads, authLoading, isAuthenticated, router]);
+
+  const decide = async (approve: boolean) => {
+    if (!isConsentId(interaction) || !request) return;
+    setStatus('submitting');
+    try {
+      const { continueUrl } = await apiClient.decideConnectedAppConsent(
+        interaction,
+        approve,
+        approve && allowChanges,
+        request.accountId
+      );
+      if (!redirectToUrl(continueUrl)) setStatus('error');
+    } catch (error) {
+      const code = (error as { status?: number })?.status;
+      if (code === 409) {
+        // Signed in as someone else in another tab, or already answered: show the request again
+        // (for the current account), or that it is no longer available.
+        setStatus('loading');
+        setReloads((n) => n + 1);
+        return;
+      }
+      setStatus(code === 404 ? 'unavailable' : code === 403 ? 'otherBrowser' : 'error');
+    }
+  };
+
+  const switchAccount = async () => {
+    if (!isConsentId(interaction)) return;
+    rememberPendingConsent(interaction);
+    await logout();
+    router.replace(loginPathForConsent(interaction));
+  };
+
+  if (!validId || status === 'unavailable' || status === 'otherBrowser' || status === 'error') {
+    const titleKey =
+      status === 'error' ? 'errorTitle' : status === 'otherBrowser' ? 'otherBrowserTitle' : 'unavailableTitle';
+    const bodyKey =
+      status === 'error' ? 'errorBody' : status === 'otherBrowser' ? 'otherBrowserBody' : 'unavailableBody';
+    return (
+      <div className="text-center">
+        <div className="mx-auto mb-6 flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50">
+          <ExclamationCircleIcon className="h-7 w-7 text-red-600" />
+        </div>
+        <h1 className="mb-2 text-xl font-semibold text-ink-900">
+          {t(titleKey)}
+        </h1>
+        <p className="mb-6 text-ink-600">
+          {t(bodyKey)}
+        </p>
+        <Link href="/dashboard" className="text-sm font-medium text-primary-600 hover:text-primary-800">
+          {t('goToDashboard')}
+        </Link>
+      </div>
+    );
+  }
+
+  if (status === 'loading' || !request) {
+    return (
+      <div className="py-10 text-center text-ink-600" role="status">
+        {t('loading')}
+      </div>
+    );
+  }
+
+  const destination =
+    request.destination === 'claude.ai'
+      ? t('destinationClaude')
+      : request.destination === 'localhost'
+        ? t('destinationLocal', { host: request.redirectHost })
+        : t('destinationUnknown');
+
+  return (
+    <div>
+      <h1 className="text-xl font-semibold text-ink-900">
+        {t('title', { app: request.clientName })}
+      </h1>
+      <p className="mt-1 text-sm text-ink-600">
+        {t('signedInAs', { email: request.accountEmail })}{' '}
+        <button
+          type="button"
+          onClick={switchAccount}
+          className="font-medium text-primary-600 hover:text-primary-800"
+        >
+          {t('switchAccount')}
+        </button>
+      </p>
+
+      <div className="mt-5 flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+        <ExclamationTriangleIcon className="h-5 w-5 shrink-0 text-amber-600" />
+        <p className="text-sm text-amber-900">{t('unverifiedWarning', { app: request.clientName })}</p>
+      </div>
+
+      <div className="mt-5 space-y-3">
+        <div className="flex gap-3">
+          <EyeIcon className="h-5 w-5 shrink-0 text-ink-500" />
+          <div>
+            <p className="text-sm font-medium text-ink-900">{t('readTitle')}</p>
+            <p className="text-sm text-ink-600">{t('readBody')}</p>
+          </div>
+        </div>
+
+        {request.writeRequested && (
+          <label htmlFor="allow-changes" className="flex cursor-pointer gap-3 rounded-lg border border-ink-200 p-3">
+            <PencilSquareIcon className="h-5 w-5 shrink-0 text-ink-500" />
+            <span className="flex-1">
+              <span className="block text-sm font-medium text-ink-900">{t('writeTitle')}</span>
+              <span className="block text-sm text-ink-600">{t('writeBody')}</span>
+            </span>
+            <Checkbox id="allow-changes" checked={allowChanges} onCheckedChange={setAllowChanges} />
+          </label>
+        )}
+
+        <div className="flex gap-3">
+          {request.destination === 'localhost' ? (
+            <ComputerDesktopIcon className="h-5 w-5 shrink-0 text-ink-500" />
+          ) : (
+            <ArrowTopRightOnSquareIcon className="h-5 w-5 shrink-0 text-ink-500" />
+          )}
+          <p className="text-sm text-ink-600">{destination}</p>
+        </div>
+      </div>
+
+      <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+        <Button variant="secondary" onClick={() => decide(false)} disabled={status === 'submitting'}>
+          {t('deny')}
+        </Button>
+        <Button onClick={() => decide(true)} loading={status === 'submitting'} disabled={status === 'submitting'}>
+          <CheckCircleIcon className="mr-2 h-5 w-5" />
+          {t('allow')}
+        </Button>
+      </div>
+
+      <p className="mt-5 text-xs text-ink-500">{t('disconnectHint')}</p>
+    </div>
+  );
+}
+
+export default function OAuthConsentPage() {
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-surface-alt px-4 py-12">
+      <div className="w-full max-w-md space-y-6">
+        <div className="flex justify-center">
+          <AppIcon size={48} />
+        </div>
+        <Card>
+          <CardContent className="p-6 sm:p-8">
+            <Suspense fallback={null}>
+              <ConsentContent />
+            </Suspense>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

@@ -75,7 +75,7 @@ public sealed class McpHttpTests : IAsyncLifetime
         services.AddLocalizationServices();
         services.AddJwtAuthentication(config);
         services.AddRateLimitingConfiguration(config);
-        services.AddMyMascadaMcp();
+        services.AddMyMascadaMcp(urls: null, allowWebTokens: true);
         services.AddDbContext<ApplicationDbContext>(options => options.UseInMemoryDatabase(database)
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IUnitOfWork, UnitOfWork>();

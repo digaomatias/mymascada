@@ -24,6 +24,8 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
     private readonly IRefreshTokenRepository _refreshTokenRepository;
     private readonly IAuthenticationService _authenticationService;
     private readonly IValidator<ResetPasswordCommand> _validator;
+    private readonly IConnectedAppRevoker _connectedApps;
+    private readonly IUnitOfWork _unitOfWork;
     private readonly ILogger<ResetPasswordCommandHandler> _logger;
 
     public ResetPasswordCommandHandler(
@@ -32,6 +34,8 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
         IRefreshTokenRepository refreshTokenRepository,
         IAuthenticationService authenticationService,
         IValidator<ResetPasswordCommand> validator,
+        IConnectedAppRevoker connectedApps,
+        IUnitOfWork unitOfWork,
         ILogger<ResetPasswordCommandHandler> logger)
     {
         _userRepository = userRepository;
@@ -39,6 +43,8 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
         _refreshTokenRepository = refreshTokenRepository;
         _authenticationService = authenticationService;
         _validator = validator;
+        _connectedApps = connectedApps;
+        _unitOfWork = unitOfWork;
         _logger = logger;
     }
 
@@ -92,14 +98,18 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
         var newPasswordHash = await _authenticationService.HashPasswordAsync(request.NewPassword);
         user.PasswordHash = newPasswordHash;
         user.SecurityStamp = _authenticationService.GenerateSecurityStamp();
-        await _userRepository.UpdateAsync(user);
 
-        // Revoke all refresh tokens for security (force re-login on all devices)
+        // The new password, the new security stamp and ending every session and connected app
+        // (such as Claude) commit together, so a failure cannot leave old sessions working.
         var ipAddress = request.IpAddress ?? "unknown";
-        await _refreshTokenRepository.RevokeAllUserTokensAsync(user.Id, ipAddress);
-
-        // Invalidate any other password reset tokens for this user
-        await _tokenRepository.InvalidateAllForUserAsync(user.Id);
+        await using (var transaction = await _unitOfWork.BeginTransactionAsync(cancellationToken))
+        {
+            await _userRepository.UpdateAsync(user);
+            await _refreshTokenRepository.RevokeAllUserTokensAsync(user.Id, ipAddress);
+            await _connectedApps.RevokeAllAsync(user.Id, cancellationToken);
+            await _tokenRepository.InvalidateAllForUserAsync(user.Id);
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         _logger.LogInformation("Password successfully reset for user {UserId}", user.Id);
 

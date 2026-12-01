@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/auth-context';
@@ -13,6 +13,7 @@ import { GoogleSignInButton } from '@/components/auth/google-signin-button';
 import { useFeatures } from '@/contexts/features-context';
 import { useTranslations } from 'next-intl';
 import { apiClient } from '@/lib/api-client';
+import { consumePostLoginRedirect, rememberPendingConsent } from '@/lib/post-login-redirect';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -32,6 +33,13 @@ export default function LoginPage() {
   const [isAccountLocked, setIsAccountLocked] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
+
+  // Connecting an app such as Claude sends ?consent=<request id>. Remember it so both password
+  // and Google sign-in come back to that consent page.
+  useEffect(() => {
+    const consent = new URLSearchParams(window.location.search).get('consent');
+    if (consent) rememberPendingConsent(consent);
+  }, []);
 
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {};
@@ -82,7 +90,7 @@ export default function LoginPage() {
     const response = await login(formData);
 
     if (response.isSuccess) {
-      router.push('/dashboard');
+      router.push(consumePostLoginRedirect() ?? '/dashboard');
     } else if (response.requiresEmailVerification) {
       setRequiresVerification(true);
     } else if (response.isAccountLocked) {

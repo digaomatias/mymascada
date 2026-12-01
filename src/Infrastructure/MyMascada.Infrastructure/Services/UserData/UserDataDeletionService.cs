@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using OpenIddict.EntityFrameworkCore.Models;
 using Microsoft.Extensions.Logging;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Infrastructure.Data;
@@ -401,6 +402,19 @@ public class UserDataDeletionService : IUserDataDeletionService
             result.RefreshTokensDeleted = await _context.RefreshTokens
                 .IgnoreQueryFilters()
                 .Where(rt => rt.UserId == userId)
+                .ExecuteDeleteAsync(cancellationToken);
+
+            // 33b. Delete connected-app (OAuth connector) tokens, grants and pending consents.
+            // Tokens reference their grant, so they go first.
+            var subject = userId.ToString();
+            await _context.Set<OpenIddictEntityFrameworkCoreToken<Guid>>()
+                .Where(t => t.Subject == subject)
+                .ExecuteDeleteAsync(cancellationToken);
+            await _context.Set<OpenIddictEntityFrameworkCoreAuthorization<Guid>>()
+                .Where(a => a.Subject == subject)
+                .ExecuteDeleteAsync(cancellationToken);
+            await _context.OAuthConsentInteractions
+                .Where(i => i.UserId == userId)
                 .ExecuteDeleteAsync(cancellationToken);
 
             // 34. Delete PasswordResetTokens

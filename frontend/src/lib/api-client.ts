@@ -58,6 +58,26 @@ import type {
   UpdateNotificationPreferenceRequest,
 } from '@/types/notifications';
 
+export type ConnectedAppDestination = 'claude.ai' | 'localhost' | 'unknown';
+
+export interface ConnectedAppConsentRequest {
+  clientName: string;
+  destination: ConnectedAppDestination;
+  redirectHost: string;
+  accountId: string;
+  accountEmail: string;
+  writeRequested: boolean;
+  expiresAt: string;
+}
+
+export interface ConnectedApp {
+  id: string;
+  name: string;
+  destination: ConnectedAppDestination;
+  connectedAt: string | null;
+  canMakeChanges: boolean;
+}
+
 class ApiClient {
   private baseURL: string;
   private static readonly API_PREFIX = '/api/latest';
@@ -309,6 +329,28 @@ class ApiClient {
   // Exchange a one-time OAuth code for an access token
   async exchangeCode(code: string): Promise<{ token: string; expiresAt: string }> {
     return this.post('/api/auth/exchange-code', { code });
+  }
+
+  // Connected apps (Claude and other MCP clients connected through OAuth)
+  async describeConnectedAppConsent(interaction: string): Promise<ConnectedAppConsentRequest> {
+    return this.post('/api/connected-apps/consent/describe', { interaction });
+  }
+
+  async decideConnectedAppConsent(
+    interaction: string,
+    approve: boolean,
+    allowChanges: boolean,
+    accountId: string
+  ): Promise<{ continueUrl: string }> {
+    return this.post('/api/connected-apps/consent/decide', { interaction, approve, allowChanges, accountId });
+  }
+
+  async getConnectedApps(): Promise<ConnectedApp[]> {
+    return this.get('/api/connected-apps');
+  }
+
+  async disconnectConnectedApp(id: string): Promise<void> {
+    await this.delete(`/api/connected-apps/${encodeURIComponent(id)}`);
   }
 
   // Token management
@@ -2252,6 +2294,7 @@ export interface FeatureFlags {
   emailNotifications: boolean;
   accountSharing: boolean;
   stripeBilling: boolean;
+  connectedApps: boolean;
 }
 
 /** All flags disabled — the safe baseline used until real flags load. */
@@ -2262,6 +2305,7 @@ export const defaultFeatures: FeatureFlags = {
   emailNotifications: false,
   accountSharing: false,
   stripeBilling: false,
+  connectedApps: false,
 };
 
 // Billing Types

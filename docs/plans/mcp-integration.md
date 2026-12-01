@@ -1,11 +1,11 @@
 # MCP integration for MyMascada
 
-Status: phase 1 (authenticated MCP endpoint) implemented and verified locally. Production is configured to serve it at `https://api.mymascada.com/mcp` (`Mcp__Enabled` in `deploy/mordor/docker-compose.yml`); the deploy log and an unauthenticated request returning 401 show whether a given deploy picked it up. The endpoint is off by default elsewhere outside Development. Dependency upgrades shipped separately in #348. Client account linking remains pending: the only credential today is a 15-minute access JWT.
-Reviewed: 2026-11-30 (Pacific/Auckland).
+Status: phase 1 (authenticated MCP endpoint) is live at `https://api.mymascada.com/mcp` (#351). Phase 2 (OAuth account linking for Claude) is implemented: Claude's apps and Claude Code register themselves, the user approves on a MyMascada consent page, and Settings → Connected apps lists and disconnects them. The endpoint is off by default outside Development (`Mcp:Enabled`). Dependency upgrades shipped separately in #348.
+Reviewed: 2026-12-02 (Pacific/Auckland).
 
 ## Goal
 
-Let an authenticated LLM client manage a user's MyMascada finances: inspect accounts and transactions, categorize and review transactions, maintain categorization rules, synchronize linked banks, and explain spending, cash flow, budgets, and goals. The intended later client is the user's ChatGPT dot.
+Let an authenticated LLM client manage a user's MyMascada finances: inspect accounts and transactions, categorize and review transactions, maintain categorization rules, synchronize linked banks, and explain spending, cash flow, budgets, and goals. The target client is Claude (claude.ai, the desktop and mobile apps, and Claude Code). The OAuth server is standard, so other MCP clients such as ChatGPT can use it too.
 
 MyMascada remains the source of truth. Financial operations go through its application services and authorization checks. The MCP layer translates tool arguments and results; it does not provide SQL access or accept a user ID from the model.
 
@@ -13,7 +13,15 @@ MyMascada remains the source of truth. Financial operations go through its appli
 
 The endpoint is registered only when `Mcp:Enabled` is true. It defaults to true in Development and false everywhere else, so merging and deploying the code does not expose `/mcp`. To enable it on a server, set the environment variable `Mcp__Enabled=true` for the API and restart it.
 
-Start the API with the normal local launch profile and use a client that supports Streamable HTTP with custom headers. Point it at `http://localhost:5126/mcp` and set the Authorization header to `Bearer <MyMascada access JWT>`. Use HTTPS for a remote API. Store the token in the client's credential store.
+### Connect Claude
+
+In Claude (web, desktop or mobile), add a custom connector with the URL `https://api.mymascada.com/mcp` and leave the OAuth settings on their defaults. Claude finds the authorization server, registers itself, and opens MyMascada's consent page. For Claude Code, run `claude mcp add --transport http mymascada https://api.mymascada.com/mcp`, then `/mcp` in Claude Code to sign in.
+
+The consent page offers read access, plus changes only when the user ticks "Also allow changes". Settings → Connected apps lists each connection and disconnects it immediately.
+
+### Local clients with a web sign-in token
+
+In Development, `/mcp` also accepts the web app's own access JWT (`Mcp:AllowWebTokens`, default true only in Development). Use a client that supports Streamable HTTP with custom headers, point it at `http://localhost:5126/mcp`, and set the Authorization header to `Bearer <MyMascada access JWT>`. Production accepts only connector OAuth tokens.
 
 With the C# SDK, create a client and list the available tools.
 
@@ -84,11 +92,11 @@ Paths above are relative to `src/Core/MyMascada.Application`, `src/Infrastructur
 
 Host a Streamable HTTP MCP endpoint at `/mcp` within the existing ASP.NET Core API. This shares deployment, dependency injection, logging, and application services with the SaaS and self-hosted installation.
 
-The API references the official `ModelContextProtocol.AspNetCore` SDK at verified stable version `2.4.0`. Use stateless HTTP handling and request-scoped dependencies, so authenticated identity and EF Core contexts are isolated per request. Support the protocol revisions offered by the SDK and validate compatibility with the eventual ChatGPT client.
+The API references the official `ModelContextProtocol.AspNetCore` SDK at verified stable version `2.4.0`. Use stateless HTTP handling and request-scoped dependencies, so authenticated identity and EF Core contexts are isolated per request. Support the protocol revisions offered by the SDK and validate compatibility with Claude, the target client.
 
 ```mermaid
 flowchart TD
-    Client["LLM client / ChatGPT dot"] --> MCP["Authenticated MCP tools"]
+    Client["Claude (MCP client)"] --> MCP["Authenticated MCP tools"]
     MCP --> App["MyMascada application services"]
     App --> Data["User-scoped PostgreSQL queries"]
     App --> Jobs["Hangfire and bank providers"]
@@ -123,27 +131,19 @@ Account and manual transaction creation require usage-limit enforcement and dura
 
 MCP tool descriptions should explain signed amounts, UTC timestamps, currency, filter defaults, review semantics, and whether an action mutates data. Use read-only, destructive, and idempotence annotations accurately; annotations guide clients but do not enforce authorization. Localize user-visible errors through the existing resources. Technical tool names and protocol schemas remain stable.
 
-## Authentication and the ChatGPT connection
+## Authentication and account linking
 
-### Initial development and LLM clients
+Implemented with OpenIddict 7.10 (Apache-2.0) in the API, storing applications, grants and tokens in PostgreSQL (`OpenIddict*` tables) plus `OAuthConsentInteractions` for pending consents.
 
-The initial endpoint can require existing MyMascada JWTs, with full ownership and shared-account checks preserved. This allows protocol tests and MCP clients that can supply bearer headers. Existing login JWTs are privileged application credentials; do not describe them as scoped or independently revocable MCP grants. Do not put them in the repository or tool arguments.
+- **Discovery.** `/mcp` returns `401` with `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"` (MCP SDK handler). That document names the issuer (`App:ApiBaseUrl` with a trailing slash), whose RFC 8414 metadata is at `/.well-known/oauth-authorization-server`. It advertises `registration_endpoint`, S256 only, and `none` as the only client authentication method.
+- **Registration.** `POST /oauth/register` (RFC 7591) accepts public clients only, redirecting to `https://claude.ai/api/mcp/auth_callback` or a loopback `http://localhost|127.0.0.1:<port>/callback`. Loopback clients are registered as native with an extra port-less URI, so Claude Code can sign in again on another port (RFC 8252 §7.3). Registration is rate limited, capped at 500 unused clients, and unused clients are deleted after a day.
+- **Consent.** `/oauth/authorize` (OpenIddict validates client, redirect URI, PKCE, scopes and resource first) stores a one-time interaction and sets an HttpOnly cookie binding it to the browser, then redirects to `app.mymascada.com/oauth/consent`. The page needs a web sign-in (password or Google resume via `?consent=<id>`), and shows the self-declared app name as unverified, where the user returns to, the signed-in account and what is granted. The decision is posted with the web JWT; a JWT from before a password change (`mm_cv` credential-version claim) cannot approve. The browser then returns to `/oauth/authorize` with the handle. The original request must match exactly, the binding cookie must match, and the interaction is consumed once.
+- **Tokens.** Access tokens last 15 minutes, are encrypted and audience-bound to `{api}/mcp`; refresh tokens rotate (30-second reuse window, then reuse revokes the grant) and last 30 days from each refresh. Every `/mcp` request checks the token and its grant in the database, so disconnecting or a password change takes effect at once. The credential version is kept in codes and refresh tokens, so a password change also fails any later refresh. Connector tokens are rejected by the REST API and web JWTs by production `/mcp`.
+- **Scopes.** `mcp:read` for tools annotated read-only, `mcp:write` for every other tool (fail closed), plus `offline_access` for refresh. `tools/list` only shows what the grant allows.
+- **Revocation.** Settings → Connected apps (`/api/v1/connected-apps`) lists completed grants and disconnects them. Password change and reset revoke every grant; account deletion deletes grants, tokens and consents. A daily `oauth-maintenance` job prunes expired tokens and grants, revokes approved grants whose code was never exchanged, and removes stale consents and unused registrations.
+- **Keys.** Signing (RSA) and encryption (AES-256) keys are created on first start in the Data Protection key directory (`/app/data/keys` on Mordor), encrypted with the Data Protection ring and backed up with it. Losing them only signs connected apps out.
 
-This initial authentication is not the finished ChatGPT account-linking experience. The current MyMascada Google sign-in is an OAuth client for login; it does not make MyMascada an OAuth authorization server for ChatGPT.
-
-### ChatGPT-ready release
-
-Implement OAuth 2.1 account linking before declaring the dot integration complete:
-
-1. Publish protected-resource metadata and return an appropriate `WWW-Authenticate` discovery challenge.
-2. Provide authorization-server metadata, authorization and token endpoints, and a supported client registration mechanism (pre-registered clients or client metadata documents; DCR only if needed by the target client).
-3. Reuse MyMascada login, then show an explicit consent page identifying the client and requested permissions. Use PKCE S256, exact redirect URI matching, short-lived single-use authorization codes, and validated resource indicators.
-4. Issue dedicated audience-bound MCP access tokens and rotating refresh tokens. Store grants and token hashes durably, enforce expiry and revocation, and allow revoking an individual connection.
-5. Offer independent permissions for `finance:read`, `finance:categorize`, `finance:rules`, `finance:sync`, and `finance:write`. Enforce them at each tool, including calls made without first listing tools.
-6. Reject MCP-only credentials on ordinary REST endpoints and reject incorrect audiences at `/mcp`. Keep banking provider tokens entirely server-side.
-7. Test the published HTTPS endpoint through the actual target ChatGPT connection flow.
-
-Prefer a maintained OAuth server implementation compatible with ASP.NET Core Identity over hand-building the protocol. Selecting that dependency, persistent grant storage, migrations, consent UI, and deployment configuration is a separate concrete change to review before implementation.
+Still open: Claude's hosted client identity (Client ID Metadata Documents) is not advertised, so Claude falls back to dynamic registration; the real claude.ai connection must be tested against production; a stolen web JWT can still approve a new connection until it expires (15 minutes), as it can use the REST API.
 
 ## Keeping transactions current
 
@@ -188,13 +188,13 @@ Acceptance:
 - Transport tests use a real SDK MCP client over the hosted HTTP endpoint; mock-based tool tests alone are insufficient.
 - Backend build, relevant unit/integration tests, and frontend build pass. Use isolated test data for writes; do not sync or adjust real balances during verification.
 
-### 2. ChatGPT account linking
+### 2. Account linking for Claude
 
-Add maintained OAuth authorization support, scoped grants and revocation, localized consent/settings UI, and the required security tests. Verify through ChatGPT over HTTPS. Follow the repository's screenshot requirements for frontend changes.
+Implemented (see [Authentication and account linking](#authentication-and-account-linking)). Remaining acceptance: connect the production endpoint from claude.ai and from Claude Code over HTTPS.
 
 ### 3. Extended management and unattended maintenance
 
-Add the remaining entity-management tools with financial controls and usage-limit enforcement. Fill any confirmed gaps in bank freshness, categorization completion reporting, or durable job status. Configure a schedule only after agreeing on the required behavior and frequency. The current request describes future maintenance; it does not specify a ChatGPT automation schedule to create now.
+Add the remaining entity-management tools with financial controls and usage-limit enforcement. Fill any confirmed gaps in bank freshness, categorization completion reporting, or durable job status. Configure a schedule only after agreeing on the required behavior and frequency. The current request describes future maintenance; it does not specify an automation schedule to create now.
 
 ## Dependency upgrades and audit
 

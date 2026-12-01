@@ -1983,6 +1983,10 @@
       "billing": {
         "title": "Faturamento e Assinatura",
         "description": "Gerencie seu plano de assinatura e limites da conta"
+      },
+      "connectedApps": {
+        "title": "Aplicativos conectados",
+        "description": "Aplicativos como o Claude que podem usar seus dados do MyMascada"
       }
     },
     "badges": {
@@ -3722,6 +3726,52 @@
         "cta": "Atualizar para Pro"
       },
       "dismiss": "Dispensar"
+    }
+  },
+  "connectedApps": {
+    "consent": {
+      "loading": "Carregando a solicitação…",
+      "title": "Conectar {app} ao MyMascada?",
+      "signedInAs": "Conectado como {email}.",
+      "switchAccount": "Usar outra conta",
+      "unverifiedWarning": "O MyMascada não consegue confirmar quem criou “{app}”. Continue somente se você mesmo começou a conexão, por exemplo nas configurações de conectores do Claude.",
+      "readTitle": "Ver suas finanças",
+      "readBody": "Contas, transações, categorias, regras, orçamentos, metas, status das conexões bancárias e relatórios, incluindo contas compartilhadas com você.",
+      "writeTitle": "Também permitir alterações",
+      "writeBody": "Categorizar, dividir e revisar transações, editar detalhes de contas e transações, criar e editar categorias e regras, atualizar orçamentos e metas e iniciar sincronizações bancárias. Não pode excluir nada nem alterar valores de transações.",
+      "destinationClaude": "Você voltará para claude.ai ao escolher.",
+      "destinationLocal": "Você voltará para um programa neste computador escutando em {host} (como o Claude Code). Qualquer programa neste computador poderia escutar ali.",
+      "destinationUnknown": "Você voltará para o aplicativo ao escolher.",
+      "allow": "Permitir",
+      "deny": "Negar",
+      "disconnectHint": "Você pode desconectá-lo a qualquer momento em Configurações → Aplicativos conectados.",
+      "unavailableTitle": "Esta solicitação expirou",
+      "unavailableBody": "Solicitações de conexão duram 15 minutos e só podem ser usadas uma vez. Comece de novo no aplicativo que você está conectando.",
+      "errorTitle": "Algo deu errado",
+      "errorBody": "Não conseguimos concluir a conexão do aplicativo. Comece de novo no aplicativo que você está conectando.",
+      "goToDashboard": "Ir para o painel",
+      "otherBrowserTitle": "Conclua no navegador onde você começou",
+      "otherBrowserBody": "Esta solicitação de conexão foi iniciada em outro navegador. Por segurança, ela só pode ser aprovada lá. Se não foi você que iniciou, pode ignorá-la."
+    },
+    "settings": {
+      "backToSettings": "Voltar para Configurações",
+      "title": "Aplicativos conectados",
+      "subtitle": "Aplicativos que você permitiu usar seus dados do MyMascada. Desconectar um deles encerra o acesso na hora.",
+      "emptyTitle": "Nenhum aplicativo conectado",
+      "emptyBody": "Para usar o MyMascada no Claude, adicione um conector personalizado no Claude com este endereço de servidor e entre quando o Claude pedir.",
+      "serverUrl": "{url}",
+      "destinationClaude": "Claude (claude.ai e aplicativos do Claude)",
+      "destinationLocal": "Aplicativo no seu computador (como o Claude Code)",
+      "destinationUnknown": "Outro aplicativo",
+      "connectedOn": "conectado em {date}",
+      "accessReadOnly": "Pode ver suas finanças",
+      "accessReadWrite": "Pode ver suas finanças e fazer alterações",
+      "disconnect": "Desconectar",
+      "disconnectConfirmTitle": "Desconectar {app}?",
+      "disconnectConfirmBody": "O acesso termina na hora. Para usá-lo de novo, será preciso conectá-lo novamente.",
+      "disconnected": "{app} foi desconectado",
+      "disconnectFailed": "Não foi possível desconectar o aplicativo. Tente novamente.",
+      "loadFailed": "Não foi possível carregar seus aplicativos conectados."
     }
   }
 }
