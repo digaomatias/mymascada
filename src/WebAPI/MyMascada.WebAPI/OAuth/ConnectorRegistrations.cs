@@ -55,9 +55,14 @@ public static class ConnectorRegistrations
         return stale.Count == 0 ? 0 : await DeleteUnusedAsync(db, stale, ct);
     }
 
-    private static IQueryable<OpenIddictEntityFrameworkCoreApplication<Guid>> Unused(ApplicationDbContext db) =>
-        db.Set<OpenIddictEntityFrameworkCoreApplication<Guid>>()
-            .Where(a => !a.Authorizations.Any() && !a.Tokens.Any() && a.Properties != null);
+    // A client is in use once it holds a grant or token, or while a user is still on its consent page.
+    private static IQueryable<OpenIddictEntityFrameworkCoreApplication<Guid>> Unused(ApplicationDbContext db)
+    {
+        var now = DateTime.UtcNow;
+        return db.Set<OpenIddictEntityFrameworkCoreApplication<Guid>>()
+            .Where(a => !a.Authorizations.Any() && !a.Tokens.Any() && a.Properties != null &&
+                        !db.OAuthConsentInteractions.Any(i => i.ClientId == a.ClientId && i.ExpiresAt > now));
+    }
 
     // Re-checks "unused" in the delete itself, so a client that just got a grant is never removed.
     private static Task<int> DeleteUnusedAsync(ApplicationDbContext db, List<Guid> ids, CancellationToken ct) =>

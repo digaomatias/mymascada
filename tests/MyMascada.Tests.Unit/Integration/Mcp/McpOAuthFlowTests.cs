@@ -63,7 +63,9 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Jwt:Key"] = _key, ["Jwt:Issuer"] = Issuer, ["Jwt:Audience"] = Audience,
-            ["App:ApiBaseUrl"] = Api, ["App:FrontendUrl"] = Frontend
+            ["App:ApiBaseUrl"] = Api, ["App:FrontendUrl"] = Frontend,
+            // Every test request shares one client IP; the per-IP sign-in limit is covered separately.
+            ["RateLimiting:Authentication:PermitLimit"] = "1000"
         }).Build();
         var database = Guid.NewGuid().ToString("N");
 
@@ -446,6 +448,52 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
         (await PostMcpAsync(await WebTokenAsync())).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
+    [Fact]
+    public async Task ClientsThatDoNotAskForWriteAreOnlyOfferedRead()
+    {
+        var client = await RegisterAsync(ClaudeCallback);
+        using var http = _server.CreateClient();
+        using var begin = await http.GetAsync(AuthorizeUrl(client, ClaudeCallback, Pkce().Challenge, "s", scope: "offline_access"));
+        begin.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        var handle = HttpUtility.ParseQueryString(begin.Headers.Location!.Query)["interaction"]!;
+        var cookie = begin.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith("mm_oauth_")).Split(';')[0];
+
+        using var web = await WebClientAsync(cookie: cookie);
+        var described = await (await web.PostAsJsonAsync("/api/v1/connected-apps/consent/describe", new { interaction = handle }))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        described.GetProperty("writeRequested").GetBoolean().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task BearerSchemeIsCaseInsensitive()
+    {
+        var client = await RegisterAsync(ClaudeCallback);
+        var tokens = await ConnectAsync(client, ClaudeCallback, allowChanges: false);
+        using var http = _server.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""", Encoding.UTF8, "application/json")
+        };
+        request.Headers.TryAddWithoutValidation("Authorization", "bearer " + tokens.GetProperty("access_token").GetString());
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        (await http.SendAsync(request)).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task EachClientHasALimitedNumberOfOpenConsentRequests()
+    {
+        var client = await RegisterAsync(ClaudeCallback);
+        for (var i = 0; i < ConsentInteractionStore.MaxLivePerClient; i++)
+            await BeginAsync(client, ClaudeCallback, Pkce().Challenge, "s" + i);
+
+        using var http = _server.CreateClient();
+        using var response = await http.GetAsync(AuthorizeUrl(client, ClaudeCallback, Pkce().Challenge, "over"));
+        var callback = Callback(response);
+        callback["error"].Should().Be("temporarily_unavailable");
+        callback["state"].Should().Be("over");
+    }
+
     // --- helpers -------------------------------------------------------------------------------
 
     private async Task<string> RegisterAsync(string redirect)
@@ -581,11 +629,11 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
     }
 
     private static string AuthorizeUrl(string client, string redirect, string challenge, string state,
-        string resource = Resource) =>
+        string resource = Resource, string scope = "mcp:read mcp:write offline_access") =>
         "/oauth/authorize?response_type=code" +
         $"&client_id={Uri.EscapeDataString(client)}&redirect_uri={Uri.EscapeDataString(redirect)}" +
         $"&code_challenge={challenge}&code_challenge_method=S256" +
-        $"&scope={Uri.EscapeDataString("mcp:read mcp:write offline_access")}" +
+        $"&scope={Uri.EscapeDataString(scope)}" +
         $"&resource={Uri.EscapeDataString(resource)}&state={state}";
 
     private static System.Collections.Specialized.NameValueCollection Callback(HttpResponseMessage response)

@@ -90,10 +90,6 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
             return PasswordResetResponse.Failure("Invalid or expired password reset link. Please request a new one.");
         }
 
-        // Mark the token as used immediately (before password update to prevent replay)
-        resetToken.MarkAsUsed();
-        await _tokenRepository.UpdateAsync(resetToken);
-
         // Update the user's password
         var newPasswordHash = await _authenticationService.HashPasswordAsync(request.NewPassword);
         user.PasswordHash = newPasswordHash;
@@ -104,6 +100,10 @@ public class ResetPasswordCommandHandler : IRequestHandler<ResetPasswordCommand,
         var ipAddress = request.IpAddress ?? "unknown";
         await using (var transaction = await _unitOfWork.BeginTransactionAsync(cancellationToken))
         {
+            // Spending the link commits or rolls back with the password change, so a failed reset
+            // can be retried with the same link.
+            resetToken.MarkAsUsed();
+            await _tokenRepository.UpdateAsync(resetToken);
             await _userRepository.UpdateAsync(user);
             await _refreshTokenRepository.RevokeAllUserTokensAsync(user.Id, ipAddress);
             await _connectedApps.RevokeAllAsync(user.Id, cancellationToken);

@@ -13,7 +13,7 @@ import { GoogleSignInButton } from '@/components/auth/google-signin-button';
 import { useFeatures } from '@/contexts/features-context';
 import { useTranslations } from 'next-intl';
 import { apiClient } from '@/lib/api-client';
-import { consumePostLoginRedirect, rememberPendingConsent } from '@/lib/post-login-redirect';
+import { pendingPostLoginRedirect, rememberPendingConsent } from '@/lib/post-login-redirect';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -90,7 +90,7 @@ export default function LoginPage() {
     const response = await login(formData);
 
     if (response.isSuccess) {
-      router.push(consumePostLoginRedirect() ?? '/dashboard');
+      router.push(pendingPostLoginRedirect() ?? '/dashboard');
     } else if (response.requiresEmailVerification) {
       setRequiresVerification(true);
     } else if (response.isAccountLocked) {

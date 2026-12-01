@@ -34,7 +34,21 @@ internal static class OAuthKeyStore
     private static byte[] LoadOrCreate(string path, IDataProtector protector, Func<byte[]> create)
     {
         if (File.Exists(path))
-            return protector.Unprotect(File.ReadAllBytes(path));
+        {
+            try
+            {
+                return protector.Unprotect(File.ReadAllBytes(path));
+            }
+            catch (CryptographicException)
+            {
+                // The Data Protection ring cannot read this key (e.g. a partial restore). Keep the file
+                // for inspection and start over: connected apps are signed out and sign in again.
+                var aside = $"{path}.unreadable-{DateTime.UtcNow:yyyyMMddHHmmss}";
+                File.Move(path, aside);
+                Serilog.Log.Warning("OAuth key {KeyFile} could not be decrypted; moved it to {Aside} and generated a new key. Connected apps must sign in again.",
+                    Path.GetFileName(path), Path.GetFileName(aside));
+            }
+        }
 
         var key = create();
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

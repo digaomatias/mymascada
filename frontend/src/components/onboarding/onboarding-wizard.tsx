@@ -12,6 +12,7 @@ import { StepWelcome } from './step-welcome';
 import { StepIncome } from './step-income';
 import { StepExpenses } from './step-expenses';
 import { StepGoalSuggestion } from './step-goal-suggestion';
+import { pendingPostLoginRedirect } from '@/lib/post-login-redirect';
 import { StepComplete } from './step-complete';
 
 const TOTAL_STEPS = 5;
@@ -102,7 +103,7 @@ export function OnboardingWizard() {
     } catch {
       // The user state can be refreshed on the dashboard route if this fails.
     }
-    router.replace('/dashboard');
+    router.replace(pendingPostLoginRedirect() ?? '/dashboard');
   }, [refreshUser, router]);
 
   const handleSkip = useCallback(async () => {

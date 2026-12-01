@@ -36,11 +36,23 @@ function ConsentContent() {
   const { isAuthenticated, isLoading: authLoading, logout } = useAuth();
 
   const interaction = searchParams.get('interaction');
-  const [status, setStatus] = useState<Status>('loading');
-  const [request, setRequest] = useState<ConnectedAppConsentRequest | null>(null);
-  const [allowChanges, setAllowChanges] = useState(false);
-  // Which request (and how many reloads) the current description belongs to.
-  const loadedFor = useRef<string | null>(null);
+  // Everything shown belongs to one consent request id. State left over from another request
+  // (the URL changed, or a late response) is never shown or submitted.
+  const [state, setState] = useState<{
+    interaction: string | null;
+    status: Status;
+    request: ConnectedAppConsentRequest | null;
+    allowChanges: boolean;
+  }>({ interaction: null, status: 'loading', request: null, allowChanges: false });
+  const current =
+    state.interaction === interaction
+      ? state
+      : { interaction, status: 'loading' as Status, request: null, allowChanges: false };
+  const { status, request, allowChanges } = current;
+  const setStatus = (next: Status) => setState((s) => ({ ...s, interaction, status: next }));
+  const setAllowChanges = (next: boolean) => setState((s) => ({ ...s, allowChanges: next }));
+  // Which request (and how many reloads) the latest description call is for.
+  const loadingFor = useRef<string | null>(null);
   const [reloads, setReloads] = useState(0);
 
   const validId = isConsentId(interaction);
@@ -53,26 +65,31 @@ function ConsentContent() {
       return;
     }
     const key = `${interaction}#${reloads}`;
-    if (loadedFor.current === key) return;
-    loadedFor.current = key;
+    if (loadingFor.current === key) return;
+    loadingFor.current = key;
 
     apiClient
       .describeConnectedAppConsent(interaction)
       .then((described) => {
+        if (loadingFor.current !== key) return;
         forgetPendingConsent();
-        setRequest(described);
-        setAllowChanges(false);
-        setStatus('ready');
+        setState({ interaction, status: 'ready', request: described, allowChanges: false });
       })
       .catch((error: { status?: number }) => {
-        setStatus(
-          error?.status === 404 ? 'unavailable' : error?.status === 403 ? 'otherBrowser' : 'error'
-        );
+        if (loadingFor.current !== key) return;
+        // Expired, used, or started elsewhere: do not resume it after the next sign-in.
+        if (error?.status === 404 || error?.status === 403) forgetPendingConsent();
+        setState({
+          interaction,
+          status: error?.status === 404 ? 'unavailable' : error?.status === 403 ? 'otherBrowser' : 'error',
+          request: null,
+          allowChanges: false,
+        });
       });
   }, [interaction, reloads, authLoading, isAuthenticated, router]);
 
   const decide = async (approve: boolean) => {
-    if (!isConsentId(interaction) || !request) return;
+    if (!isConsentId(interaction) || !request || status !== 'ready') return;
     setStatus('submitting');
     try {
       const { continueUrl } = await apiClient.decideConnectedAppConsent(

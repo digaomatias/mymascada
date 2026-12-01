@@ -5,7 +5,7 @@ Reviewed: 2026-12-02 (Pacific/Auckland).
 
 ## Goal
 
-Let an authenticated LLM client manage a user's MyMascada finances: inspect accounts and transactions, categorize and review transactions, maintain categorization rules, synchronize linked banks, and explain spending, cash flow, budgets, and goals. The target client is Claude (claude.ai, the desktop and mobile apps, and Claude Code). The OAuth server is standard, so other MCP clients such as ChatGPT can use it too.
+Let an authenticated LLM client manage a user's MyMascada finances: inspect accounts and transactions, categorize and review transactions, maintain categorization rules, synchronize linked banks, and explain spending, cash flow, budgets, and goals. The target client is Claude (claude.ai, the desktop and mobile apps, and Claude Code). Other OAuth MCP clients would need their redirect URIs added: registration currently accepts only Claude's hosted callback and loopback callbacks (ChatGPT's `chatgpt.com` callback, for example, is refused).
 
 MyMascada remains the source of truth. Financial operations go through its application services and authorization checks. The MCP layer translates tool arguments and results; it does not provide SQL access or accept a user ID from the model.
 
@@ -21,7 +21,7 @@ The consent page offers read access, plus changes only when the user ticks "Also
 
 ### Local clients with a web sign-in token
 
-In Development, `/mcp` also accepts the web app's own access JWT (`Mcp:AllowWebTokens`, default true only in Development). Use a client that supports Streamable HTTP with custom headers, point it at `http://localhost:5126/mcp`, and set the Authorization header to `Bearer <MyMascada access JWT>`. Production accepts only connector OAuth tokens.
+In Development, `/mcp` also accepts the web app's own access JWT (`Mcp:AllowWebTokens`, default true only in Development). Use a client that supports Streamable HTTP with custom headers, point it at `http://localhost:5126/mcp`, and set the Authorization header to `Bearer <MyMascada access JWT>`. Outside Development it accepts only connector OAuth tokens unless an operator sets `Mcp:AllowWebTokens=true`. Do not set that in production: web-token callers skip the connector-only account and credential-version checks.
 
 With the C# SDK, create a client and list the available tools.
 

@@ -63,17 +63,18 @@ public sealed record McpOAuthUrls(Uri Issuer, Uri Resource, Uri Frontend)
 {
     public static McpOAuthUrls From(IConfiguration configuration, IHostEnvironment environment)
     {
-        var api = configuration["App:ApiBaseUrl"];
-        if (string.IsNullOrWhiteSpace(api))
+        var local = environment.IsDevelopment() || environment.IsEnvironment("Testing");
+        string Required(string key, string localDefault)
         {
-            if (!environment.IsDevelopment() && !environment.IsEnvironment("Testing"))
-                throw new InvalidOperationException("App:ApiBaseUrl must be set to publish the MCP OAuth server.");
-            api = "http://localhost:5126";
+            var value = configuration[key];
+            if (!string.IsNullOrWhiteSpace(value))
+                return value;
+            // Outside local runs a missing URL would send users to localhost: fail at startup instead.
+            return local ? localDefault : throw new InvalidOperationException($"{key} must be set to publish the MCP OAuth server.");
         }
 
-        var frontend = configuration["App:FrontendUrl"];
-        if (string.IsNullOrWhiteSpace(frontend))
-            frontend = "http://localhost:3000";
+        var api = Required("App:ApiBaseUrl", "http://localhost:5126");
+        var frontend = Required("App:FrontendUrl", "http://localhost:3000");
 
         var issuer = new Uri(api.TrimEnd('/') + "/", UriKind.Absolute);
         return new McpOAuthUrls(issuer, new Uri(issuer, "mcp"), new Uri(frontend.TrimEnd('/') + "/", UriKind.Absolute));

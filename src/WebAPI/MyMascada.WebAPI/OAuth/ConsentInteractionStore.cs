@@ -15,6 +15,9 @@ public sealed class ConsentInteractionStore
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
 
+    /// <summary>Open (undecided, unexpired) consent requests one client may have at a time.</summary>
+    public const int MaxLivePerClient = 20;
+
     private readonly ApplicationDbContext _db;
 
     public ConsentInteractionStore(ApplicationDbContext db) => _db = db;
@@ -38,6 +41,13 @@ public sealed class ConsentInteractionStore
         });
         await _db.SaveChangesAsync(ct);
         return (handle, binding);
+    }
+
+    public Task<int> CountLiveAsync(string clientId, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        return _db.OAuthConsentInteractions.CountAsync(
+            i => i.ClientId == clientId && i.ConsumedAt == null && i.ExpiresAt > now, ct);
     }
 
     /// <summary>Finds a live (unexpired, unconsumed) interaction by its handle.</summary>

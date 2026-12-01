@@ -6,7 +6,7 @@ import { useEffect, useRef, Suspense } from 'react';
 import { toast } from 'sonner';
 import { AppLayout } from '@/components/app-layout';
 import { apiClient } from '@/lib/api-client';
-import { consumePostLoginRedirect } from '@/lib/post-login-redirect';
+import { pendingPostLoginRedirect } from '@/lib/post-login-redirect';
 import { DashboardProvider } from '@/contexts/dashboard-context';
 import { DashboardHeader } from '@/components/dashboard/dashboard-header';
 import { DashboardTemplateRenderer } from '@/components/dashboard/dashboard-template-renderer';
@@ -38,7 +38,7 @@ function DashboardContent() {
       .then((success) => {
         if (success) {
           toast.success(tToasts('signedIn'));
-          router.replace(consumePostLoginRedirect() ?? '/dashboard');
+          router.replace(pendingPostLoginRedirect() ?? '/dashboard');
         } else {
           toast.error(tToasts('error.generic'));
           router.push('/auth/login');
@@ -55,7 +55,8 @@ function DashboardContent() {
     (user as Record<string, unknown> | null)?.isOnboardingComplete ?? true;
 
   useEffect(() => {
-    if (isAuthResolved && !isOnboardingComplete) {
+    // A pending app connection (e.g. Claude) goes first; onboarding resumes on the next visit.
+    if (isAuthResolved && !isOnboardingComplete && !pendingPostLoginRedirect()) {
       router.push('/onboarding');
     }
   }, [isAuthResolved, isOnboardingComplete, router]);

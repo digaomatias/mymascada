@@ -50,6 +50,7 @@ public sealed class OAuthController : Controller
     }
 
     [HttpGet("~/" + McpOAuth.AuthorizePath)]
+    [EnableRateLimiting(RateLimitingServiceExtensions.Policies.Authentication)]
     public async Task<IActionResult> Authorize(CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
@@ -71,6 +72,10 @@ public sealed class OAuthController : Controller
         var query = Request.QueryString.Value ?? string.Empty;
         if (query.Length > 8000)
             return Deny(Errors.InvalidRequest, "The authorization request is too long.");
+
+        // Each client gets a handful of open consent requests; real users need one at a time.
+        if (await _interactions.CountLiveAsync(request.ClientId!, ct) >= ConsentInteractionStore.MaxLivePerClient)
+            return Deny(Errors.TemporarilyUnavailable, "Too many open sign-in requests for this app. Try again shortly.");
 
         var (handle, binding) = await _interactions.CreateAsync(request.ClientId!, query, request.GetScopes(), ct);
 

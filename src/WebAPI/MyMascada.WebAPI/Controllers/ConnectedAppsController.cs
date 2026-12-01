@@ -71,9 +71,8 @@ public sealed class ConnectedAppsController : ControllerBase
             RedirectHost: RedirectHost(interaction),
             AccountId: _currentUser.GetUserId(),
             AccountEmail: user?.Email ?? string.Empty,
-            // A client that names no MCP scope gets the read-only default; write must be asked for.
-            WriteRequested: requested.Contains(McpOAuth.WriteScope) ||
-                            !requested.Any(s => s is McpOAuth.ReadScope or McpOAuth.WriteScope),
+            // Write access is only offered when the client asked for it.
+            WriteRequested: requested.Contains(McpOAuth.WriteScope),
             ExpiresAt: interaction.ExpiresAt);
     }
 
@@ -103,8 +102,7 @@ public sealed class ConnectedAppsController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "otherBrowser" });
 
         var requested = interaction.RequestedScopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var writeRequested = requested.Contains(McpOAuth.WriteScope) ||
-                             !requested.Any(s => s is McpOAuth.ReadScope or McpOAuth.WriteScope);
+        var writeRequested = requested.Contains(McpOAuth.WriteScope);
         var granted = new List<string> { McpOAuth.ReadScope };
         if (body.AllowChanges && writeRequested)
             granted.Add(McpOAuth.WriteScope);

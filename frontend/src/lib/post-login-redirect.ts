@@ -1,9 +1,12 @@
 /**
  * Resuming a "connect an app" consent after sign-in. Only the opaque consent request id is
  * remembered, never a free-form path, so this cannot become an open redirect. Kept in
- * sessionStorage so it survives the Google sign-in round trip, which lands back on /dashboard.
+ * sessionStorage so it survives the Google sign-in round trip (which lands on /dashboard),
+ * registration and onboarding. It expires with the request (15 minutes) and is cleared once the
+ * consent page has loaded it.
  */
 const KEY = 'mymascada.pendingConsent';
+const LIFETIME_MS = 15 * 60 * 1000;
 
 /** Consent request ids are 32 random bytes, base64url without padding. */
 const CONSENT_ID = /^[A-Za-z0-9_-]{43}$/;
@@ -24,7 +27,7 @@ export function loginPathForConsent(id: string): string {
 export function rememberPendingConsent(id: string | null | undefined): void {
   if (typeof window === 'undefined') return;
   if (isConsentId(id)) {
-    window.sessionStorage.setItem(KEY, id);
+    window.sessionStorage.setItem(KEY, JSON.stringify({ id, expiresAt: Date.now() + LIFETIME_MS }));
   } else {
     window.sessionStorage.removeItem(KEY);
   }
@@ -35,10 +38,22 @@ export function forgetPendingConsent(): void {
   window.sessionStorage.removeItem(KEY);
 }
 
-/** Where to go after signing in: the pending consent page once, otherwise null. */
-export function consumePostLoginRedirect(): string | null {
+/**
+ * Where to go after signing in, registering or finishing onboarding: the pending consent page
+ * while it is still valid, otherwise null. Does not clear it; the consent page does.
+ */
+export function pendingPostLoginRedirect(): string | null {
   if (typeof window === 'undefined') return null;
-  const id = window.sessionStorage.getItem(KEY);
-  window.sessionStorage.removeItem(KEY);
-  return isConsentId(id) ? consentPath(id) : null;
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(KEY) ?? 'null') as
+      | { id?: string; expiresAt?: number }
+      | null;
+    if (stored && isConsentId(stored.id) && typeof stored.expiresAt === 'number' && stored.expiresAt > Date.now()) {
+      return consentPath(stored.id);
+    }
+  } catch {
+    // Unreadable entry: treat as absent.
+  }
+  forgetPendingConsent();
+  return null;
 }

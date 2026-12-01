@@ -39,7 +39,8 @@ public sealed class McpTokenAuthenticationHandler : AuthenticationHandler<McpTok
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var header = Request.Headers.Authorization.ToString();
-        if (!header.StartsWith("Bearer ", StringComparison.Ordinal))
+        // Authentication scheme names are case-insensitive (RFC 9110 section 11.1).
+        if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             return AuthenticateResult.NoResult();
 
         // A signed web JWT has three dot-separated parts; connector tokens are encrypted (five parts).

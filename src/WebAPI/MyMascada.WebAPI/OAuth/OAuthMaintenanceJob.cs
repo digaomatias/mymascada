@@ -42,7 +42,7 @@ public sealed class OAuthMaintenanceJob : IOAuthMaintenanceJob
 
         var now = DateTime.UtcNow;
         var interactions = await _db.OAuthConsentInteractions
-            .Where(i => i.ExpiresAt < now.AddDays(-1))
+            .Where(i => i.ExpiresAt < now.AddHours(-1))
             .ExecuteDeleteAsync(cancellationToken);
 
         var clients = await DeleteUnusedClientsAsync(cancellationToken);
