@@ -43,8 +43,13 @@ export function rememberPendingConsent(id: string | null | undefined, serverExpi
   }
 }
 
-export function forgetPendingConsent(): void {
+/**
+ * Forgets the pending consent. With an id, only when that request is the one stored, so a late
+ * answer for an older request never clears a newer one.
+ */
+export function forgetPendingConsent(id?: string): void {
   if (typeof window === 'undefined') return;
+  if (id !== undefined && readStored()?.id !== id) return;
   window.sessionStorage.removeItem(KEY);
 }
 

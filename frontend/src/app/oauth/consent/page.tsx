@@ -84,13 +84,13 @@ function ConsentContent() {
       .describeConnectedAppConsent(interaction)
       .then((described) => {
         if (loadingFor.current !== key) return;
-        forgetPendingConsent();
+        forgetPendingConsent(interaction);
         setState({ interaction, status: 'ready', request: described, allowChanges: false });
       })
       .catch((error: { status?: number }) => {
         if (loadingFor.current !== key) return;
         // Expired, used, or started elsewhere: do not resume it after the next sign-in.
-        if (error?.status === 404 || error?.status === 403) forgetPendingConsent();
+        if (error?.status === 404 || error?.status === 403) forgetPendingConsent(interaction);
         setState({
           interaction,
           status: error?.status === 404 ? 'unavailable' : error?.status === 403 ? 'otherBrowser' : 'error',
