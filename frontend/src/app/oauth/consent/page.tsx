@@ -60,6 +60,12 @@ function ConsentContent() {
 
   const validId = isConsentId(interaction);
 
+  // The request currently on screen, read after awaits so a late answer for another one is ignored.
+  const shownInteraction = useRef(interaction);
+  useEffect(() => {
+    shownInteraction.current = interaction;
+  }, [interaction]);
+
   useEffect(() => {
     if (!isConsentId(interaction) || authLoading) return;
     if (!isAuthenticated) {
@@ -93,6 +99,7 @@ function ConsentContent() {
 
   const decide = async (approve: boolean) => {
     if (!isConsentId(interaction) || !request || status !== 'ready') return;
+    const decidedFor = interaction;
     setStatus('submitting');
     try {
       const { continueUrl } = await apiClient.decideConnectedAppConsent(
@@ -101,8 +108,10 @@ function ConsentContent() {
         approve && allowChanges,
         request.accountId
       );
+      if (shownInteraction.current !== decidedFor) return;
       if (!redirectToUrl(continueUrl)) setStatus('error');
     } catch (error) {
+      if (shownInteraction.current !== decidedFor) return;
       const code = (error as { status?: number })?.status;
       if (code === 409) {
         // Signed in as someone else in another tab, or already answered: show the request again
