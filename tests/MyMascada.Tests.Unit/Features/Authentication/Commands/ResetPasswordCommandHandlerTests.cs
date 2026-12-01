@@ -20,6 +20,15 @@ public class ResetPasswordCommandHandlerTests
     private readonly IAuthenticationService _authenticationService;
     private readonly IValidator<ResetPasswordCommand> _validator;
     private readonly ILogger<ResetPasswordCommandHandler> _logger;
+    private readonly IConnectedAppRevoker _connectedApps = Substitute.For<IConnectedAppRevoker>();
+    private readonly IUnitOfWork _unitOfWork = CreateUnitOfWork();
+
+    private static IUnitOfWork CreateUnitOfWork()
+    {
+        var unitOfWork = Substitute.For<IUnitOfWork>();
+        unitOfWork.BeginTransactionAsync(Arg.Any<CancellationToken>()).Returns(Substitute.For<IUnitOfWorkTransaction>());
+        return unitOfWork;
+    }
     private readonly ResetPasswordCommandHandler _handler;
 
     private readonly Guid _testUserId = Guid.NewGuid();
@@ -43,6 +52,8 @@ public class ResetPasswordCommandHandlerTests
             _refreshTokenRepository,
             _authenticationService,
             _validator,
+            _connectedApps,
+            _unitOfWork,
             _logger);
     }
 

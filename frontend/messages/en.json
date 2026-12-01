@@ -1983,6 +1983,10 @@
       "billing": {
         "title": "Billing & Subscription",
         "description": "Manage your subscription plan and account limits"
+      },
+      "connectedApps": {
+        "title": "Connected apps",
+        "description": "Apps such as Claude that can use your MyMascada data"
       }
     },
     "badges": {
@@ -3722,6 +3726,52 @@
         "cta": "Upgrade to Pro"
       },
       "dismiss": "Dismiss"
+    }
+  },
+  "connectedApps": {
+    "consent": {
+      "loading": "Loading the request…",
+      "title": "Connect {app} to MyMascada?",
+      "signedInAs": "Signed in as {email}.",
+      "switchAccount": "Use a different account",
+      "unverifiedWarning": "MyMascada can't confirm who made “{app}”. Only continue if you started connecting it yourself, for example from Claude's connector settings.",
+      "readTitle": "See your finances",
+      "readBody": "Accounts, transactions, categories, rules, budgets, goals, bank connection status and reports, including accounts shared with you.",
+      "writeTitle": "Also allow changes",
+      "writeBody": "Categorize, split and review transactions, edit account and transaction details, create and edit categories and rules, update budgets and goals, and start bank syncs. It can't delete anything or change transaction amounts.",
+      "destinationClaude": "You'll return to claude.ai when you choose.",
+      "destinationLocal": "You'll return to a program on this computer listening at {host} (such as Claude Code). Any program on this computer could listen there.",
+      "destinationUnknown": "You'll return to the app when you choose.",
+      "allow": "Allow",
+      "deny": "Deny",
+      "disconnectHint": "You can disconnect it at any time in Settings → Connected apps.",
+      "unavailableTitle": "This request has expired",
+      "unavailableBody": "Connection requests last 15 minutes and can be used once. Start again from the app you're connecting.",
+      "errorTitle": "Something went wrong",
+      "errorBody": "We couldn't finish connecting the app. Start again from the app you're connecting.",
+      "goToDashboard": "Go to your dashboard",
+      "otherBrowserTitle": "Finish this in the browser you started in",
+      "otherBrowserBody": "This connection request was started in a different browser. For your safety it can only be approved there. If you didn't start it, you can ignore it."
+    },
+    "settings": {
+      "backToSettings": "Back to Settings",
+      "title": "Connected apps",
+      "subtitle": "Apps you've allowed to use your MyMascada data. Disconnecting one stops its access immediately.",
+      "emptyTitle": "No apps connected",
+      "emptyBody": "To use MyMascada from Claude, add a custom connector in Claude with this server URL, then sign in when Claude asks.",
+      "serverUrl": "{url}",
+      "destinationClaude": "Claude (claude.ai and Claude apps)",
+      "destinationLocal": "App on your computer (such as Claude Code)",
+      "destinationUnknown": "Other app",
+      "connectedOn": "connected {date}",
+      "accessReadOnly": "Can see your finances",
+      "accessReadWrite": "Can see your finances and make changes",
+      "disconnect": "Disconnect",
+      "disconnectConfirmTitle": "Disconnect {app}?",
+      "disconnectConfirmBody": "It loses access straight away. To use it again you'll need to connect it again.",
+      "disconnected": "{app} was disconnected",
+      "disconnectFailed": "Couldn't disconnect the app. Try again.",
+      "loadFailed": "Couldn't load your connected apps."
     }
   }
 }

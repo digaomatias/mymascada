@@ -23,8 +23,10 @@ public class RefreshTokenRepository : IRefreshTokenRepository
 
     public async Task<IEnumerable<RefreshToken>> GetActiveTokensByUserIdAsync(Guid userId)
     {
+        // IsActive is a computed CLR property that EF cannot translate; spell it out.
+        var now = DateTime.UtcNow;
         return await _context.RefreshTokens
-            .Where(rt => rt.UserId == userId && rt.IsActive)
+            .Where(rt => rt.UserId == userId && !rt.IsRevoked && rt.ExpiryDate > now)
             .OrderByDescending(rt => rt.CreatedAt)
             .ToListAsync();
     }
@@ -49,8 +51,10 @@ public class RefreshTokenRepository : IRefreshTokenRepository
 
     public async Task RevokeAllUserTokensAsync(Guid userId, string ipAddress)
     {
+        // IsActive is a computed CLR property that EF cannot translate; spell it out.
+        var now = DateTime.UtcNow;
         var activeTokens = await _context.RefreshTokens
-            .Where(rt => rt.UserId == userId && rt.IsActive)
+            .Where(rt => rt.UserId == userId && !rt.IsRevoked && rt.ExpiryDate > now)
             .ToListAsync();
 
         foreach (var token in activeTokens)

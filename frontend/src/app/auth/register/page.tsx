@@ -16,6 +16,7 @@ import { useFeatures } from '@/contexts/features-context';
 import { useTranslations } from 'next-intl';
 import { countries, getCountryByCode } from '@/lib/countries';
 import { setStoredLocale } from '@/i18n/client';
+import { pendingPostLoginRedirect } from '@/lib/post-login-redirect';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -165,7 +166,7 @@ export default function RegisterPage() {
         setRegisteredEmail(formData.email);
       } else {
         // Direct login (e.g., for OAuth or if verification is disabled)
-        router.push('/dashboard');
+        router.push(pendingPostLoginRedirect() ?? '/dashboard');
       }
     } else {
       setErrors(response.errors);

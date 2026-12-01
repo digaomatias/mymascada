@@ -62,10 +62,30 @@ public class ApplicationDbContext : DbContext
     public DbSet<CategorizationHistory> CategorizationHistories => Set<CategorizationHistory>();
     public DbSet<AiCategorizationUsage> AiCategorizationUsages => Set<AiCategorizationUsage>();
     public DbSet<OAuthState> OAuthStates => Set<OAuthState>();
+    public DbSet<OAuthConsentInteraction> OAuthConsentInteractions => Set<OAuthConsentInteraction>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        // OpenIddict applications, authorizations, scopes and tokens for MCP connector OAuth.
+        modelBuilder.UseOpenIddict<Guid>();
+
+        // Pending "connect an app" consent requests. Short-lived and hard-deleted by the OAuth maintenance job.
+        modelBuilder.Entity<OAuthConsentInteraction>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.HandleHash).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.BindingHash).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.ClientId).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.RequestQuery).IsRequired().HasMaxLength(8192);
+            entity.Property(e => e.RequestedScopes).IsRequired().HasMaxLength(500);
+            entity.Property(e => e.GrantedScopes).HasMaxLength(500);
+            entity.Property(e => e.CredentialVersion).HasMaxLength(64);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+            entity.HasIndex(e => e.HandleHash).IsUnique();
+            entity.HasIndex(e => e.ExpiresAt);
+        });
 
         // OAuth state configuration.
         // No soft-delete filter: states are single-use and hard-deleted on consume.

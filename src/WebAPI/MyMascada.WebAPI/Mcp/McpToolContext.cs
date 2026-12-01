@@ -7,6 +7,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using MyMascada.Application.Common.Interfaces;
+using MyMascada.WebAPI.OAuth;
 
 namespace MyMascada.WebAPI.Mcp;
 
@@ -50,6 +51,20 @@ internal static class McpValidation
 
 internal static class McpToolRequests
 {
+    /// <summary>Lists only the tools the caller's grant allows, so clients do not offer the rest.</summary>
+    public static async ValueTask<ListToolsResult> ListAsync(
+        McpRequestHandler<ListToolsRequestParams, ListToolsResult> next,
+        RequestContext<ListToolsRequestParams> request,
+        CancellationToken cancellationToken)
+    {
+        var result = await next(request, cancellationToken);
+        var caller = request.Services!.GetRequiredService<IHttpContextAccessor>().HttpContext?.User;
+        result.Tools = caller is null
+            ? []
+            : result.Tools.Where(tool => McpOAuth.MayUseTool(caller, tool.Annotations?.ReadOnlyHint)).ToList();
+        return result;
+    }
+
     public static async ValueTask<CallToolResult> InvokeAsync(
         McpRequestHandler<CallToolRequestParams, CallToolResult> next,
         RequestContext<CallToolRequestParams> request,
@@ -59,6 +74,22 @@ internal static class McpToolRequests
         var logger = services.GetRequiredService<ILogger<McpToolContext>>();
         var actor = services.GetRequiredService<ICurrentUserService>().GetUserId();
         var toolName = request.MatchedPrimitive is McpServerTool tool ? tool.ProtocolTool.Name : "unknown";
+
+        // Read-only tools need mcp:read, everything else mcp:write (checked server-side; annotations
+        // only describe tools to clients).
+        var caller = services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User;
+        if (request.MatchedPrimitive is McpServerTool matched &&
+            (caller is null || !McpOAuth.MayUseTool(caller, matched.ProtocolTool.Annotations?.ReadOnlyHint)))
+        {
+            logger.LogInformation("MCP tool {Tool} for {UserId} refused: not granted", toolName, actor);
+            var refusal = services.GetRequiredService<IStringLocalizerFactory>()
+                .Create("Exceptions.ExceptionMessages", typeof(McpToolContext).Assembly.GetName().Name!)["mcp_notGranted"];
+            return new CallToolResult
+            {
+                IsError = true,
+                Content = [new TextContentBlock { Text = refusal.Value }]
+            };
+        }
 
         try
         {

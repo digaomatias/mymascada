@@ -79,6 +79,9 @@
   <data name="mcp_notFound" xml:space="preserve">
     <value>The requested resource is unavailable or you do not have access.</value>
   </data>
+  <data name="mcp_notGranted" xml:space="preserve">
+    <value>This app was not given permission to do this. Reconnect it in MyMascada and allow changes to use this tool.</value>
+  </data>
   <data name="mcp_operationFailed" xml:space="preserve">
     <value>The operation failed. Try again later.</value>
   </data>

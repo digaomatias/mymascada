@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using MyMascada.Application.Common.Interfaces;
+using MyMascada.Application.Common.Security;
 using MyMascada.Application.Features.Authentication.DTOs;
 using MyMascada.Domain.Entities;
 
@@ -40,7 +41,8 @@ public class TokenService : ITokenService
             new Claim(ClaimTypes.GivenName, user.FirstName),
             new Claim(ClaimTypes.Surname, user.LastName),
             new Claim("Currency", user.Currency),
-            new Claim("TimeZone", user.TimeZone)
+            new Claim("TimeZone", user.TimeZone),
+            new Claim(CredentialVersion.ClaimType, CredentialVersion.Of(user.SecurityStamp))
         };
 
         var tokenDescriptor = new SecurityTokenDescriptor

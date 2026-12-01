@@ -79,6 +79,9 @@
   <data name="mcp_notFound" xml:space="preserve">
     <value>O recurso solicitado está indisponível ou você não tem acesso.</value>
   </data>
+  <data name="mcp_notGranted" xml:space="preserve">
+    <value>Este aplicativo não recebeu permissão para isso. Conecte-o novamente no MyMascada e permita alterações para usar esta ferramenta.</value>
+  </data>
   <data name="mcp_operationFailed" xml:space="preserve">
     <value>A operação falhou. Tente novamente mais tarde.</value>
   </data>

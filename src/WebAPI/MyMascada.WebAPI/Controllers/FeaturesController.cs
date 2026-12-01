@@ -14,15 +14,19 @@ public class FeaturesController : ControllerBase
     private readonly IFeatureFlags _featureFlags;
     private readonly IUserFeatureService _userFeatures;
     private readonly ICurrentUserService _currentUser;
+    private readonly bool _connectedApps;
 
     public FeaturesController(
         IFeatureFlags featureFlags,
         IUserFeatureService userFeatures,
-        ICurrentUserService currentUser)
+        ICurrentUserService currentUser,
+        IConfiguration configuration,
+        IHostEnvironment environment)
     {
         _featureFlags = featureFlags;
         _userFeatures = userFeatures;
         _currentUser = currentUser;
+        _connectedApps = Extensions.McpServiceExtensions.IsEnabled(configuration, environment);
     }
 
     [HttpGet]
@@ -35,7 +39,8 @@ public class FeaturesController : ControllerBase
             GoogleOAuth = _featureFlags.GoogleOAuth,
             BankSync = _featureFlags.BankSync,
             EmailNotifications = _featureFlags.EmailNotifications,
-            StripeBilling = _featureFlags.StripeBilling
+            StripeBilling = _featureFlags.StripeBilling,
+            ConnectedApps = _connectedApps
         };
 
         return Ok(response);
@@ -64,4 +69,7 @@ public class FeatureFlagsResponse
     public bool BankSync { get; set; }
     public bool EmailNotifications { get; set; }
     public bool StripeBilling { get; set; }
+
+    /// <summary>Apps such as Claude can connect through MCP (and appear under Settings → Connected apps).</summary>
+    public bool ConnectedApps { get; set; }
 }

@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.RateLimiting;
 using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.AspNetCore.Authentication;
+using ModelContextProtocol.Authentication;
 using ModelContextProtocol.Server;
 using MyMascada.WebAPI.Mcp;
+using MyMascada.WebAPI.OAuth;
 
 namespace MyMascada.WebAPI.Extensions;
 
@@ -22,26 +24,69 @@ public static class McpServiceExtensions
     public static bool IsEnabled(IConfiguration configuration, IHostEnvironment environment) =>
         configuration.GetValue<bool?>("Mcp:Enabled") ?? environment.IsDevelopment();
 
-    public static IServiceCollection AddMyMascadaMcp(this IServiceCollection services)
+    /// <summary>
+    /// Web sign-in tokens on /mcp are a local convenience (tests, hand-run clients). They default to
+    /// Development only; production clients such as Claude use connector OAuth tokens.
+    /// </summary>
+    public static bool AllowsWebTokens(IConfiguration configuration, IHostEnvironment environment) =>
+        configuration.GetValue<bool?>("Mcp:AllowWebTokens") ?? environment.IsDevelopment();
+
+    /// <param name="urls">The OAuth server's public URLs; null when connector OAuth is not registered.</param>
+    public static IServiceCollection AddMyMascadaMcp(this IServiceCollection services, McpOAuthUrls? urls,
+        bool allowWebTokens)
     {
+        if (urls is null && !allowWebTokens)
+            throw new InvalidOperationException("MCP needs connector OAuth or web tokens to authenticate callers.");
+
         services.AddScoped<McpToolContext>();
+
+        var authentication = services.AddAuthentication()
+            .AddScheme<McpTokenAuthenticationOptions, McpTokenAuthenticationHandler>(McpOAuth.TokenScheme, options =>
+            {
+                options.AllowWebTokens = allowWebTokens;
+                options.AllowConnectorTokens = urls is not null;
+            });
+
+        // Serves the protected-resource metadata and, on 401, points clients at it
+        // (WWW-Authenticate: Bearer resource_metadata=...). Authentication itself is the token scheme's.
+        authentication.AddMcp(options =>
+        {
+            options.ForwardAuthenticate = McpOAuth.TokenScheme;
+            if (urls is not null)
+            {
+                options.ResourceMetadata = new ProtectedResourceMetadata
+                {
+                    Resource = urls.ResourceString,
+                    AuthorizationServers = [urls.IssuerString],
+                    ScopesSupported = [.. McpOAuth.GrantableScopes],
+                    BearerMethodsSupported = ["header"],
+                    ResourceName = "MyMascada"
+                };
+            }
+        });
+
         services.AddAuthorizationBuilder().AddPolicy(Policy, policy => policy
-            .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
+            .AddAuthenticationSchemes(McpAuthenticationDefaults.AuthenticationScheme)
             .RequireAuthenticatedUser()
             .RequireAssertion(context =>
                 Guid.TryParse(context.User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId) &&
                 userId != Guid.Empty &&
-                long.TryParse(context.User.FindFirstValue(JwtRegisteredClaimNames.Exp), NumberStyles.None,
-                    CultureInfo.InvariantCulture, out var expiry) &&
-                expiry > DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+                McpOAuth.MayConnect(context.User) &&
+                // Web JWTs: refuse within the validator's clock-skew window too.
+                (context.User.FindFirstValue(JwtRegisteredClaimNames.Exp) is not { } exp ||
+                 (long.TryParse(exp, NumberStyles.None, CultureInfo.InvariantCulture, out var expiry) &&
+                  expiry > DateTimeOffset.UtcNow.ToUnixTimeSeconds()))));
 
         services.AddMcpServer(options =>
         {
             options.ServerInfo = new() { Name = "mymascada", Version = "1.0.0" };
         })
         .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
-        .WithRequestFilters(filters => filters.AddCallToolFilter(next =>
-            (request, cancellationToken) => McpToolRequests.InvokeAsync(next, request, cancellationToken)))
+        .WithRequestFilters(filters => filters
+            .AddCallToolFilter(next =>
+                (request, cancellationToken) => McpToolRequests.InvokeAsync(next, request, cancellationToken))
+            .AddListToolsFilter(next =>
+                (request, cancellationToken) => McpToolRequests.ListAsync(next, request, cancellationToken)))
         .WithTools<AccountTools>()
         .WithTools<TransactionTools>()
         .WithTools<CategoryTools>()
