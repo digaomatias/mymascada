@@ -179,7 +179,7 @@ public sealed class OAuthController : Controller
 
     /// <summary>
     /// RFC 7591 dynamic client registration, limited to public clients that redirect to Claude's
-    /// hosted callback or to a loopback address (Claude Code).
+    /// hosted callback or to a loopback address (local apps such as Claude Code or OpenBot).
     /// </summary>
     [HttpPost("~/" + McpOAuth.RegisterPath)]
     [IgnoreAntiforgeryToken]
@@ -190,7 +190,7 @@ public sealed class OAuthController : Controller
         if (body?.RedirectUris is not { Count: > 0 and <= 5 } redirects ||
             redirects.Any(uri => !ConnectorRedirectUris.IsAllowed(uri)))
             return RegistrationError("invalid_redirect_uri",
-                $"redirect_uris must be {ConnectorRedirectUris.ClaudeCallback} or http://localhost:<port>/callback.");
+                $"redirect_uris must be {ConnectorRedirectUris.ClaudeCallback} or a loopback address such as http://localhost:<port>/callback.");
 
         var loopback = redirects.Select(uri => ConnectorRedirectUris.TryParseLoopback(uri, out _)).Distinct().ToList();
         if (loopback.Count != 1)
@@ -241,7 +241,7 @@ public sealed class OAuthController : Controller
         foreach (var uri in redirects)
         {
             descriptor.RedirectUris.Add(new Uri(uri));
-            // Claude Code picks a new port for each sign-in. A port-less loopback URI on a native
+            // Local apps such as Claude Code pick a new port for each sign-in. A port-less loopback URI on a native
             // client lets OpenIddict accept the same callback on any port (RFC 8252 section 7.3).
             if (isNative && ConnectorRedirectUris.TryParseLoopback(uri, out var parsed))
                 descriptor.RedirectUris.Add(new Uri($"http://{parsed.Host}{parsed.AbsolutePath}"));

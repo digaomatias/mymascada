@@ -195,9 +195,10 @@ public sealed class ConnectedAppsController : ControllerBase
     /// <summary>Where the app sends the user back to: Claude's website, or a program on their computer.</summary>
     private static string DescribeDestination(IEnumerable<string> redirects) =>
         redirects.Any(uri => uri == ConnectorRedirectUris.ClaudeCallback) ? "claude.ai"
-        : redirects.Any(uri => ConnectorRedirectUris.TryParseLoopback(uri, out _) ||
-                               uri.StartsWith("http://localhost/", StringComparison.Ordinal) ||
-                               uri.StartsWith("http://127.0.0.1/", StringComparison.Ordinal)) ? "localhost"
+        // OpenIddict matches hosts case-insensitively, so "http://LOCALHOST:5000/callback" can reach
+        // a client registered with "localhost": classify by the parsed host, not the exact text.
+        : redirects.Any(uri => Uri.TryCreate(uri, UriKind.Absolute, out var parsed) &&
+                               parsed.Scheme == Uri.UriSchemeHttp && parsed.IsLoopback) ? "localhost"
         : "unknown";
 
     public sealed record ConsentHandleRequest(string Interaction);
