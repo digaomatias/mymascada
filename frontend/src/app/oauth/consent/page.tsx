@@ -49,7 +49,10 @@ function ConsentContent() {
       ? state
       : { interaction, status: 'loading' as Status, request: null, allowChanges: false };
   const { status, request, allowChanges } = current;
-  const setStatus = (next: Status) => setState((s) => ({ ...s, interaction, status: next }));
+  // Only ever updates the request this render belongs to: a late answer for an earlier request
+  // must not touch (or relabel) the state of the one now on screen.
+  const setStatus = (next: Status) =>
+    setState((s) => (s.interaction === interaction ? { ...s, status: next } : s));
   const setAllowChanges = (next: boolean) => setState((s) => ({ ...s, allowChanges: next }));
   // Which request (and how many reloads) the latest description call is for.
   const loadingFor = useRef<string | null>(null);

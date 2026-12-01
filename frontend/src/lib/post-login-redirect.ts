@@ -27,6 +27,10 @@ export function loginPathForConsent(id: string): string {
 export function rememberPendingConsent(id: string | null | undefined): void {
   if (typeof window === 'undefined') return;
   if (isConsentId(id)) {
+    // Keep the expiry from when this request was first seen; reloading the login page must not
+    // extend it past the server-side lifetime.
+    const existing = readPending();
+    if (existing?.id === id) return;
     window.sessionStorage.setItem(KEY, JSON.stringify({ id, expiresAt: Date.now() + LIFETIME_MS }));
   } else {
     window.sessionStorage.removeItem(KEY);
@@ -44,16 +48,23 @@ export function forgetPendingConsent(): void {
  */
 export function pendingPostLoginRedirect(): string | null {
   if (typeof window === 'undefined') return null;
+  const pending = readPending();
+  if (pending) return consentPath(pending.id);
+  forgetPendingConsent();
+  return null;
+}
+
+/** The stored consent id while it has not expired, otherwise null. */
+function readPending(): { id: string; expiresAt: number } | null {
   try {
     const stored = JSON.parse(window.sessionStorage.getItem(KEY) ?? 'null') as
       | { id?: string; expiresAt?: number }
       | null;
     if (stored && isConsentId(stored.id) && typeof stored.expiresAt === 'number' && stored.expiresAt > Date.now()) {
-      return consentPath(stored.id);
+      return { id: stored.id, expiresAt: stored.expiresAt };
     }
   } catch {
     // Unreadable entry: treat as absent.
   }
-  forgetPendingConsent();
   return null;
 }

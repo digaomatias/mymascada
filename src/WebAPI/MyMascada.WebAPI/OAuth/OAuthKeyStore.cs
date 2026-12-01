@@ -33,6 +33,10 @@ internal static class OAuthKeyStore
 
     private static byte[] LoadOrCreate(string path, IDataProtector protector, Func<byte[]> create)
     {
+        // API processes starting together take turns on each key file, so exactly one of them
+        // creates or recovers it and the others read the result.
+        using var gate = AcquireLock(path + ".lock");
+
         if (File.Exists(path))
         {
             try
@@ -42,27 +46,35 @@ internal static class OAuthKeyStore
             catch (CryptographicException)
             {
                 // The Data Protection ring cannot read this key (e.g. a partial restore). Keep the file
-                // for inspection and start over: connected apps are signed out and sign in again.
+                // for inspection and start over: connected apps sign in again.
                 var aside = $"{path}.unreadable-{DateTime.UtcNow:yyyyMMddHHmmss}";
-                File.Move(path, aside);
+                File.Move(path, aside, overwrite: true);
                 Serilog.Log.Warning("OAuth key {KeyFile} could not be decrypted; moved it to {Aside} and generated a new key. Connected apps must sign in again.",
                     Path.GetFileName(path), Path.GetFileName(aside));
             }
         }
 
         var key = create();
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var temporary = path + ".tmp";
         File.WriteAllBytes(temporary, protector.Protect(key));
-        try
+        File.Move(temporary, path, overwrite: true);
+        return key;
+    }
+
+    /// <summary>An exclusive, cross-process lock held while the returned stream is open.</summary>
+    private static FileStream AcquireLock(string lockPath)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
         {
-            // A second API process starting at the same moment keeps whichever file landed first.
-            File.Move(temporary, path, overwrite: false);
-            return key;
-        }
-        catch (IOException) when (File.Exists(path))
-        {
-            File.Delete(temporary);
-            return protector.Unprotect(File.ReadAllBytes(path));
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 

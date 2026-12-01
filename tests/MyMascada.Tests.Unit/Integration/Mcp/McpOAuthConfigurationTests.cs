@@ -31,6 +31,29 @@ public sealed class McpOAuthConfigurationTests
     }
 
     [Fact]
+    public async Task ConcurrentStartsAgreeOnOneKeyEvenWhileRecovering()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "mm-oauth-keys-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var ring = DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(directory, "ring-a")));
+            OAuthKeyStore.LoadOrCreate(directory, ring);
+
+            // Every "process" uses a ring that cannot read the existing keys, so all of them recover at once.
+            var other = Path.Combine(directory, "ring-b");
+            var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+                OAuthKeyStore.LoadOrCreate(directory, DataProtectionProvider.Create(new DirectoryInfo(other))))));
+
+            results.Select(r => r.Signing.KeyId).Distinct().Should().ContainSingle();
+            results.Select(r => r.Encryption.KeyId).Distinct().Should().ContainSingle();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void UnreadableKeyFilesAreSetAsideAndReplaced()
     {
         var directory = Path.Combine(Path.GetTempPath(), "mm-oauth-keys-" + Guid.NewGuid().ToString("N"));
