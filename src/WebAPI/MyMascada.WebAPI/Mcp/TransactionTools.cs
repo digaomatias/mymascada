@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using ModelContextProtocol.Server;
+using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.Categorization.Queries;
 using MyMascada.Application.Features.Transactions.Commands;
 using MyMascada.Application.Features.Transactions.DTOs;
@@ -8,7 +9,7 @@ using MyMascada.Domain.Enums;
 
 namespace MyMascada.WebAPI.Mcp;
 
-public sealed class TransactionTools(McpToolContext context)
+public sealed class TransactionTools(McpToolContext context, IAccountAccessService access)
 {
     [McpServerTool(Name = "list_transactions", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
@@ -151,6 +152,49 @@ public sealed class TransactionTools(McpToolContext context)
         return McpTransaction.From(result);
     }
 
+    [McpServerTool(Name = "link_transactions_as_transfer", ReadOnly = false, Destructive = true, Idempotent = false,
+        OpenWorld = false, UseStructuredContent = true)]
+    [Description("Link two existing transactions as one transfer between your accounts, such as a credit card payment and the bank debit that paid it. The outgoing one must be negative and the incoming one positive, in different accounts and the same currency, with amounts within 5% of each other, and neither may already be a transfer. Both then count as a transfer, not spending or income. Amounts, dates, categories and account balances are unchanged. Show the user both transactions first and link only a pair they confirm.")]
+    public async Task<McpTransferLink> LinkAsTransferAsync(int outgoingTransactionId, int incomingTransactionId,
+        CancellationToken cancellationToken)
+    {
+        McpValidation.PositiveId(outgoingTransactionId);
+        McpValidation.PositiveId(incomingTransactionId);
+        McpValidation.Require(outgoingTransactionId != incomingTransactionId, "transferPair");
+
+        var outgoing = McpValidation.Found(await context.Sender.Send(
+            new GetTransactionQuery { UserId = context.UserId, Id = outgoingTransactionId }, cancellationToken));
+        var incoming = McpValidation.Found(await context.Sender.Send(
+            new GetTransactionQuery { UserId = context.UserId, Id = incomingTransactionId }, cancellationToken));
+
+        // A viewer share can read both rows but must not reclassify them; report it like other
+        // write tools do, as unavailable.
+        McpValidation.Require(await access.CanModifyAccountAsync(context.UserId, outgoing.AccountId) &&
+            await access.CanModifyAccountAsync(context.UserId, incoming.AccountId), "notFound");
+
+        McpValidation.Require(outgoing.TransferId is null && incoming.TransferId is null, "alreadyTransfer");
+        McpValidation.Require(outgoing.AccountId != incoming.AccountId && outgoing.Amount < 0 && incoming.Amount > 0 &&
+            string.Equals(outgoing.Currency, incoming.Currency, StringComparison.OrdinalIgnoreCase) &&
+            LinkTransactionsAsTransferCommandHandler.AmountsMatch(outgoing.Amount, incoming.Amount), "transferPair");
+
+        var result = await context.Sender.Send(new LinkTransactionsAsTransferCommand
+        {
+            UserId = context.UserId,
+            SourceTransactionId = outgoingTransactionId,
+            DestinationTransactionId = incomingTransactionId,
+            RequireOutgoingToIncoming = true
+        }, cancellationToken);
+        // The checks above cover every rule the command enforces, so a refusal here means one of
+        // the rows changed in between, for example another client linked it first.
+        McpValidation.Require(result.Success, "invalidState");
+
+        var linkedOutgoing = McpValidation.Found(await context.Sender.Send(
+            new GetTransactionQuery { UserId = context.UserId, Id = outgoingTransactionId }, cancellationToken));
+        var linkedIncoming = McpValidation.Found(await context.Sender.Send(
+            new GetTransactionQuery { UserId = context.UserId, Id = incomingTransactionId }, cancellationToken));
+        return new(linkedOutgoing.TransferId!.Value, McpTransaction.From(linkedOutgoing), McpTransaction.From(linkedIncoming));
+    }
+
     [McpServerTool(Name = "get_categorization_status", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
     [Description("Get the current UTC month's automatic categorization counts and outstanding work. Use list_transactions for exact review and categorization filters.")]
@@ -183,6 +227,8 @@ public sealed record McpCategorizationResult(
 
 public sealed record McpReviewResult(
     bool Success, int RequestedCount, int ReviewedCount, int AlreadyReviewedCount, IReadOnlyList<TransactionBatchIssue> Issues);
+
+public sealed record McpTransferLink(Guid TransferId, McpTransaction Outgoing, McpTransaction Incoming);
 
 public sealed record McpSplit(int CategoryId, decimal Amount, string? Description = null);
 

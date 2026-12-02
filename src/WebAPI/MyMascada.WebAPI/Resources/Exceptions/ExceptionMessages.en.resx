@@ -157,4 +157,10 @@
   <data name="mcp_splits" xml:space="preserve">
     <value>Provide up to 20 valid split lines, each with a category and a nonzero amount with up to two decimal places.</value>
   </data>
+  <data name="mcp_alreadyTransfer" xml:space="preserve">
+    <value>One or both transactions are already part of a transfer.</value>
+  </data>
+  <data name="mcp_transferPair" xml:space="preserve">
+    <value>These transactions cannot be linked as a transfer. Use two different transactions from different accounts in the same currency: the outgoing one negative, the incoming one positive, and amounts within 5% of each other.</value>
+  </data>
 </root>

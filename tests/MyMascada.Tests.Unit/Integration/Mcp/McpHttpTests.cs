@@ -21,6 +21,7 @@ using NSubstitute;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.BankConnections.DTOs;
 using MyMascada.Application.Features.Categorization.Services;
+using MyMascada.Application.Features.Transactions.Commands;
 using MyMascada.Application.Features.Transactions.DTOs;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Domain.Entities;
@@ -80,10 +81,12 @@ public sealed class McpHttpTests : IAsyncLifetime
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<ICurrentUserService, CurrentUserService>();
-        services.AddScoped<IAccountAccessService, AccountAccessService>();
+        services.AddScoped<AccountAccessService>();
+        services.AddScoped<IAccountAccessService, InMemoryWriteLockAccess>();
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<ITransactionQueryService, TransactionQueryService>();
         services.AddScoped<ITransactionRepository, TransactionRepository>();
+        services.AddScoped<ITransferRepository, TransferRepository>();
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<ICategorizationRuleRepository, CategorizationRuleRepository>();
         services.AddScoped<ICategorizationHistoryRepository, CategorizationHistoryRepository>();
@@ -334,6 +337,161 @@ public sealed class McpHttpTests : IAsyncLifetime
         Assert.Equal(2, persisted.GetProperty("splits").GetArrayLength());
         var finalBalance = Success(await client.CallToolAsync("get_account", accountArgs)).GetProperty("ledgerBalance").GetDecimal();
         Assert.Equal(original.GetProperty("ledgerBalance").GetDecimal(), finalBalance);
+    }
+
+    [Fact]
+    public async Task LinksAConfirmedPairAsATransferWithoutChangingAmountsOrBalances()
+    {
+        int cardId, debitId, paymentId, unrelatedId, sameAccountId, otherCurrencyId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            // A card payment: the bank debit that paid it, and the credit on the card.
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            var usdCard = new Account { UserId = _owner, Name = "Fixture USD card", Currency = "USD", Type = AccountType.CreditCard };
+            db.AddRange(card, usdCard);
+            await db.SaveChangesAsync();
+            db.Add(new AccountShare { AccountId = card.Id, SharedByUserId = _owner, SharedWithUserId = _viewer,
+                Role = AccountShareRole.Viewer, Status = AccountShareStatus.Accepted });
+            var debit = new Transaction { AccountId = _accountId, Amount = -500m, Description = "Fixture card payment",
+                TransactionDate = DateTime.UtcNow.AddDays(-3), Type = TransactionType.Expense, CategoryId = _categoryId };
+            var payment = new Transaction { AccountId = card.Id, Amount = 500m, Description = "Fixture payment received",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Income };
+            var unrelated = new Transaction { AccountId = card.Id, Amount = 90m, Description = "Fixture refund",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Income };
+            var sameAccount = new Transaction { AccountId = _accountId, Amount = 500m, Description = "Fixture deposit",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Income };
+            var otherCurrency = new Transaction { AccountId = usdCard.Id, Amount = 500m, Description = "Fixture USD payment",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Income };
+            db.AddRange(debit, payment, unrelated, sameAccount, otherCurrency);
+            await db.SaveChangesAsync();
+            (cardId, debitId, paymentId, unrelatedId, sameAccountId, otherCurrencyId) =
+                (card.Id, debit.Id, payment.Id, unrelated.Id, sameAccount.Id, otherCurrency.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var viewerHttp = CreateHttp(_viewer);
+        await using var viewer = await ConnectAsync(viewerHttp);
+        using var foreignHttp = CreateHttp(_outsider);
+        await using var foreign = await ConnectAsync(foreignHttp);
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "link_transactions_as_transfer")
+            .ProtocolTool.OutputSchema!.Value;
+        async Task<decimal> Balance(int accountId) => Success(await client.CallToolAsync("get_account",
+            Args(("accountId", accountId)))).GetProperty("ledgerBalance").GetDecimal();
+        var (checkingBefore, cardBefore) = (await Balance(_accountId), await Balance(cardId));
+        Dictionary<string, object?> Pair(int outgoing, int incoming) =>
+            Args(("outgoingTransactionId", outgoing), ("incomingTransactionId", incoming));
+
+        // Pairs that are not one transfer, and callers who may not change them, are refused unchanged.
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(paymentId, debitId)), "transferPair");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(debitId, unrelatedId)), "transferPair");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(_transactionId, paymentId)), "transferPair");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(debitId, debitId)), "transferPair");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(debitId, sameAccountId)), "transferPair");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(debitId, otherCurrencyId)), "transferPair");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(_transferId, paymentId)), "alreadyTransfer");
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(_foreignTransactionId, paymentId)), "notFound");
+        Error(await viewer.CallToolAsync("link_transactions_as_transfer", Pair(debitId, paymentId)), "notFound");
+        Error(await foreign.CallToolAsync("link_transactions_as_transfer", Pair(debitId, paymentId)), "notFound");
+
+        var linked = Success(await client.CallToolAsync("link_transactions_as_transfer", Pair(debitId, paymentId)));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, linked, "link_transactions_as_transfer", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        var transferId = linked.GetProperty("transferId").GetGuid();
+        foreach (var (side, id, amount, isSource) in new[] { ("outgoing", debitId, -500m, true), ("incoming", paymentId, 500m, false) })
+        {
+            var row = linked.GetProperty(side);
+            Assert.Equal(id, row.GetProperty("id").GetInt32());
+            Assert.Equal(amount, row.GetProperty("amount").GetDecimal());
+            Assert.Equal(transferId, row.GetProperty("transferId").GetGuid());
+            Assert.Equal(isSource, row.GetProperty("isTransferSource").GetBoolean());
+            var type = row.GetProperty("type");
+            Assert.Equal(TransactionType.TransferComponent, type.ValueKind == JsonValueKind.Number
+                ? (TransactionType)type.GetInt32() : Enum.Parse<TransactionType>(type.GetString()!));
+        }
+        Assert.Equal(_categoryId, linked.GetProperty("outgoing").GetProperty("categoryId").GetInt32());
+        Assert.Equal(checkingBefore, await Balance(_accountId));
+        Assert.Equal(cardBefore, await Balance(cardId));
+
+        Error(await client.CallToolAsync("link_transactions_as_transfer", Pair(debitId, paymentId)), "alreadyTransfer");
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            Assert.Equal(1, await db.Transfers.CountAsync(t => t.TransferId == transferId));
+            foreach (var untouched in new[] { unrelatedId, sameAccountId, otherCurrencyId })
+                Assert.Null((await db.Transactions.FindAsync(untouched))!.TransferId);
+        }
+    }
+
+    [Fact]
+    public async Task LinkingRereadsARowThatAnotherRequestLinkedAfterItWasLoaded()
+    {
+        await using var scope = _server.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+        db.Add(card);
+        await db.SaveChangesAsync();
+        var credit = new Transaction { AccountId = card.Id, Amount = 32m, Description = "Fixture payment received",
+            TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Income };
+        db.Add(credit);
+        await db.SaveChangesAsync();
+
+        // This request has both rows tracked unlinked, as the MCP tool's pre-check leaves them...
+        Assert.Null((await db.Transactions.SingleAsync(t => t.Id == _transactionId)).TransferId);
+        // ...when another request links the debit elsewhere.
+        var elsewhere = Guid.NewGuid();
+        await using (var other = _server.Services.CreateAsyncScope())
+        {
+            var otherDb = other.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await otherDb.Transactions.SingleAsync(t => t.Id == _transactionId)).TransferId = elsewhere;
+            await otherDb.SaveChangesAsync();
+        }
+
+        var result = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new LinkTransactionsAsTransferCommand
+        {
+            UserId = _owner, SourceTransactionId = _transactionId, DestinationTransactionId = credit.Id
+        });
+
+        Assert.False(result.Success);
+        await using var check = _server.Services.CreateAsyncScope();
+        var checkDb = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.Equal(elsewhere, (await checkDb.Transactions.SingleAsync(t => t.Id == _transactionId)).TransferId);
+        Assert.Null((await checkDb.Transactions.SingleAsync(t => t.Id == credit.Id)).TransferId);
+        Assert.Equal(0, await checkDb.Transfers.CountAsync());
+    }
+
+    [Fact]
+    public async Task StrictLinkingRefusesASameSignPairThatTheLenientWebLinkAccepts()
+    {
+        // The MCP tool checks signs before linking; if an amount changes in between, the handler's
+        // strict mode must still refuse the pair on the rows it reads itself.
+        int firstId, secondId;
+        await using (var setup = _server.Services.CreateAsyncScope())
+        {
+            var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            db.Add(card);
+            await db.SaveChangesAsync();
+            var first = new Transaction { AccountId = _accountId, Amount = -70m, Description = "Fixture debit",
+                TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense };
+            var second = new Transaction { AccountId = card.Id, Amount = -70m, Description = "Fixture card charge",
+                TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense };
+            db.AddRange(first, second);
+            await db.SaveChangesAsync();
+            (firstId, secondId) = (first.Id, second.Id);
+        }
+
+        LinkTransactionsAsTransferCommand Link(bool strict) => new()
+        {
+            UserId = _owner, SourceTransactionId = firstId, DestinationTransactionId = secondId,
+            RequireOutgoingToIncoming = strict
+        };
+        await using (var strictScope = _server.Services.CreateAsyncScope())
+            Assert.False((await strictScope.ServiceProvider.GetRequiredService<ISender>().Send(Link(true))).Success);
+        await using (var lenientScope = _server.Services.CreateAsyncScope())
+            Assert.True((await lenientScope.ServiceProvider.GetRequiredService<ISender>().Send(Link(false))).Success);
     }
 
     [Fact]
@@ -634,6 +792,21 @@ public sealed class McpHttpTests : IAsyncLifetime
                 node = node.GetProperty(segment.Replace("~1", "/").Replace("~0", "~"));
             return node;
         }
+    }
+
+    /// <summary>
+    /// The in-memory provider has no transactions or row locks, so the PostgreSQL FOR SHARE lock is
+    /// replaced by the same owner-or-Manager check without it. Everything else is the real service.
+    /// </summary>
+    private sealed class InMemoryWriteLockAccess(AccountAccessService inner) : IAccountAccessService
+    {
+        public Task<IReadOnlySet<int>> GetAccessibleAccountIdsAsync(Guid userId) => inner.GetAccessibleAccountIdsAsync(userId);
+        public Task<bool> CanAccessAccountAsync(Guid userId, int accountId) => inner.CanAccessAccountAsync(userId, accountId);
+        public Task<bool> CanModifyAccountAsync(Guid userId, int accountId) => inner.CanModifyAccountAsync(userId, accountId);
+        public Task<bool> LockWriteAccessAsync(Guid userId, int accountId, CancellationToken cancellationToken = default) =>
+            inner.CanModifyAccountAsync(userId, accountId);
+        public Task<bool> IsOwnerAsync(Guid userId, int accountId) => inner.IsOwnerAsync(userId, accountId);
+        public Task<Guid?> GetAccountOwnerIdAsync(int accountId) => inner.GetAccountOwnerIdAsync(accountId);
     }
 
     private sealed class RequestProbe

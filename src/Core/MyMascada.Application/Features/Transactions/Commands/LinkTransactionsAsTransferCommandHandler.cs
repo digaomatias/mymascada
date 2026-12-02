@@ -1,3 +1,4 @@
+using System.Data;
 using MediatR;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.Transactions.DTOs;
@@ -14,15 +15,29 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
     private readonly ITransactionRepository _transactionRepository;
     private readonly ITransferRepository _transferRepository;
     private readonly IAccountAccessService _accountAccessService;
+    private readonly IUnitOfWork _unitOfWork;
 
     public LinkTransactionsAsTransferCommandHandler(
         ITransactionRepository transactionRepository,
         ITransferRepository transferRepository,
-        IAccountAccessService accountAccessService)
+        IAccountAccessService accountAccessService,
+        IUnitOfWork unitOfWork)
     {
         _transactionRepository = transactionRepository;
         _transferRepository = transferRepository;
         _accountAccessService = accountAccessService;
+        _unitOfWork = unitOfWork;
+    }
+
+    /// <summary>
+    /// Whether two transaction amounts are close enough to be the two sides of one transfer: their
+    /// absolute values differ by at most 5% of the larger one.
+    /// </summary>
+    public static bool AmountsMatch(decimal first, decimal second)
+    {
+        var a = Math.Abs(first);
+        var b = Math.Abs(second);
+        return Math.Abs(a - b) <= Math.Max(a, b) * 0.05m;
     }
 
     public async Task<ConfirmTransfersResponse> Handle(LinkTransactionsAsTransferCommand request, CancellationToken cancellationToken)
@@ -31,7 +46,16 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
 
         try
         {
-            // Get both transactions
+            // Reads and writes run in one serializable transaction: two requests linking the same
+            // transaction cannot both succeed, and a failure part-way leaves nothing linked.
+            await using var dbTransaction = await _unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+            // The caller may already have loaded these rows into this request's context (the MCP tool
+            // checks the pair first), and a tracked query would hand back those copies unrefreshed.
+            // Forget them so the checks below see the rows as they are inside this transaction.
+            _unitOfWork.DiscardPendingChanges();
+
+            // Get both transactions (tracked, so only the properties set below are written)
             var sourceTransaction = await _transactionRepository.GetByIdAsync(request.SourceTransactionId, request.UserId);
             var destinationTransaction = await _transactionRepository.GetByIdAsync(request.DestinationTransactionId, request.UserId);
 
@@ -51,12 +75,13 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
                 return response;
             }
 
-            // Verify the user has modify permission on both accounts (owner or Manager role)
-            if (!await _accountAccessService.CanModifyAccountAsync(request.UserId, sourceTransaction.AccountId))
+            // Verify the user has modify permission on both accounts (owner or Manager role), and hold
+            // any Manager share until the commit so it cannot be revoked part-way through
+            if (!await _accountAccessService.LockWriteAccessAsync(request.UserId, sourceTransaction.AccountId, cancellationToken))
             {
                 throw new UnauthorizedAccessException("You do not have permission to modify transactions on the source account.");
             }
-            if (!await _accountAccessService.CanModifyAccountAsync(request.UserId, destinationTransaction.AccountId))
+            if (!await _accountAccessService.LockWriteAccessAsync(request.UserId, destinationTransaction.AccountId, cancellationToken))
             {
                 throw new UnauthorizedAccessException("You do not have permission to modify transactions on the destination account.");
             }
@@ -79,6 +104,17 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
                 return response;
             }
 
+            if (request.RequireOutgoingToIncoming &&
+                (sourceTransaction.Amount >= 0 || destinationTransaction.Amount <= 0 ||
+                 !string.Equals(sourceTransaction.Account?.Currency, destinationTransaction.Account?.Currency,
+                     StringComparison.OrdinalIgnoreCase)))
+            {
+                response.Success = false;
+                response.Message = "The source must be an outgoing and the destination an incoming transaction in the same currency";
+                response.Errors.Add("Transactions do not form an outgoing-to-incoming transfer");
+                return response;
+            }
+
             // Determine transfer direction based on amounts
             var isSourceNegative = sourceTransaction.Amount < 0;
             var isDestinationPositive = destinationTransaction.Amount > 0;
@@ -86,10 +122,8 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
             // Validate that amounts make sense for a transfer
             var sourceAmount = Math.Abs(sourceTransaction.Amount);
             var destinationAmount = Math.Abs(destinationTransaction.Amount);
-            var amountDifference = Math.Abs(sourceAmount - destinationAmount);
-            var tolerance = Math.Max(sourceAmount, destinationAmount) * 0.05m; // 5% tolerance
 
-            if (amountDifference > tolerance)
+            if (!AmountsMatch(sourceTransaction.Amount, destinationTransaction.Amount))
             {
                 response.Success = false;
                 response.Message = $"Transaction amounts differ too much (${sourceAmount:F2} vs ${destinationAmount:F2})";
@@ -141,24 +175,22 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
             // Save transfer
             await _transferRepository.AddAsync(transfer);
 
-            // Update source transaction
+            // Mark both sides as transfer components. Amounts, dates and categories stay as they are.
             actualSource.TransferId = transfer.TransferId;
             actualSource.Type = TransactionType.TransferComponent;
             actualSource.IsTransferSource = true;
             actualSource.RelatedTransactionId = actualDestination.Id;
             actualSource.UpdatedAt = DateTime.UtcNow;
-            await _transactionRepository.UpdateAsync(actualSource);
 
-            // Update destination transaction
             actualDestination.TransferId = transfer.TransferId;
             actualDestination.Type = TransactionType.TransferComponent;
             actualDestination.IsTransferSource = false;
             actualDestination.RelatedTransactionId = actualSource.Id;
             actualDestination.UpdatedAt = DateTime.UtcNow;
-            await _transactionRepository.UpdateAsync(actualDestination);
 
-            // Save all changes
-            await _transactionRepository.SaveChangesAsync();
+            // Save all changes at once
+            await _transactionRepository.SaveChangesAsync(cancellationToken);
+            await dbTransaction.CommitAsync(cancellationToken);
 
             response.TransfersCreated = 1;
             response.TransactionsUpdated = 2;
