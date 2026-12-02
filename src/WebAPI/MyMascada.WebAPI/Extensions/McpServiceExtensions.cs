@@ -105,7 +105,8 @@ public static class McpServiceExtensions
         .WithTools<CategoryTools>(ToolJson)
         .WithTools<RuleTools>(ToolJson)
         .WithTools<BankTools>(ToolJson)
-        .WithTools<InsightTools>(ToolJson);
+        .WithTools<InsightTools>(ToolJson)
+        .WithTools<ImportTools>(ToolJson);
 
         return services;
     }

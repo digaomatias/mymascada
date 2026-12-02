@@ -2689,6 +2689,9 @@ namespace MyMascada.WebAPI.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<Guid?>("ImportBatchId")
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("IsAutoCategorized")
                         .HasColumnType("boolean");
 
@@ -2762,6 +2765,8 @@ namespace MyMascada.WebAPI.Migrations
 
                     b.HasIndex("CategoryId");
 
+                    b.HasIndex("ImportBatchId");
+
                     b.HasIndex("IsAutoCategorized");
 
                     b.HasIndex("RelatedTransactionId");
@@ -2769,6 +2774,54 @@ namespace MyMascada.WebAPI.Migrations
                     b.HasIndex("TransferId");
 
                     b.ToTable("Transactions");
+                });
+
+            modelBuilder.Entity("MyMascada.Domain.Entities.TransactionImport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AccountId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("CommittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CommittedRowsJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Currency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("LedgerBalanceAtPreview")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("RowsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTime?>("UndoneAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId");
+
+                    b.HasIndex("UserId", "ExpiresAt");
+
+                    b.ToTable("TransactionImports");
                 });
 
             modelBuilder.Entity("MyMascada.Domain.Entities.TransactionSplit", b =>
@@ -4239,6 +4292,11 @@ namespace MyMascada.WebAPI.Migrations
                         .HasForeignKey("CategoryId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("MyMascada.Domain.Entities.TransactionImport", null)
+                        .WithMany()
+                        .HasForeignKey("ImportBatchId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("MyMascada.Domain.Entities.Transaction", "RelatedTransaction")
                         .WithMany()
                         .HasForeignKey("RelatedTransactionId");
@@ -4256,6 +4314,15 @@ namespace MyMascada.WebAPI.Migrations
                     b.Navigation("RelatedTransaction");
 
                     b.Navigation("Transfer");
+                });
+
+            modelBuilder.Entity("MyMascada.Domain.Entities.TransactionImport", b =>
+                {
+                    b.HasOne("MyMascada.Domain.Entities.Account", null)
+                        .WithMany()
+                        .HasForeignKey("AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MyMascada.Domain.Entities.TransactionSplit", b =>

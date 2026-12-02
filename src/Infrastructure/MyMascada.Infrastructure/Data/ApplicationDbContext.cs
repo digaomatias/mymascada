@@ -63,6 +63,7 @@ public class ApplicationDbContext : DbContext
     public DbSet<AiCategorizationUsage> AiCategorizationUsages => Set<AiCategorizationUsage>();
     public DbSet<OAuthState> OAuthStates => Set<OAuthState>();
     public DbSet<OAuthConsentInteraction> OAuthConsentInteractions => Set<OAuthConsentInteraction>();
+    public DbSet<TransactionImport> TransactionImports => Set<TransactionImport>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -85,6 +86,23 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.Version).IsConcurrencyToken();
             entity.HasIndex(e => e.HandleHash).IsUnique();
             entity.HasIndex(e => e.ExpiresAt);
+        });
+
+        // Transaction import previews and batches. No soft-delete filter: expired, uncommitted
+        // previews are hard-deleted, committed ones stay as the batch record.
+        modelBuilder.Entity<TransactionImport>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.RowsJson).IsRequired().HasColumnType("jsonb");
+            entity.Property(e => e.CommittedRowsJson).HasColumnType("jsonb");
+            entity.Property(e => e.Currency).IsRequired().HasMaxLength(3);
+            // Unconstrained numeric like Accounts.CurrentBalance, so the stored balance compares
+            // exactly with the one a commit recomputes.
+            entity.HasOne<Account>()
+                .WithMany()
+                .HasForeignKey(e => e.AccountId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(e => new { e.UserId, e.ExpiresAt });
         });
 
         // OAuth state configuration.
@@ -154,6 +172,12 @@ public class ApplicationDbContext : DbContext
                 .HasPrincipalKey(t => t.TransferId)
                 .OnDelete(DeleteBehavior.SetNull);
                 
+            entity.HasOne<TransactionImport>()
+                .WithMany()
+                .HasForeignKey(e => e.ImportBatchId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(e => e.ImportBatchId);
+
             // Index for auto-categorization queries
             entity.HasIndex(e => e.IsAutoCategorized);
             entity.HasIndex(e => e.AutoCategorizationMethod);
