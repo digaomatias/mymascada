@@ -181,7 +181,8 @@ public sealed class TransactionTools(McpToolContext context, IAccountAccessServi
         {
             UserId = context.UserId,
             SourceTransactionId = outgoingTransactionId,
-            DestinationTransactionId = incomingTransactionId
+            DestinationTransactionId = incomingTransactionId,
+            RequireOutgoingToIncoming = true
         }, cancellationToken);
         // The checks above cover every rule the command enforces, so a refusal here means one of
         // the rows changed in between, for example another client linked it first.

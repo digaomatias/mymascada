@@ -104,6 +104,17 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
                 return response;
             }
 
+            if (request.RequireOutgoingToIncoming &&
+                (sourceTransaction.Amount >= 0 || destinationTransaction.Amount <= 0 ||
+                 !string.Equals(sourceTransaction.Account?.Currency, destinationTransaction.Account?.Currency,
+                     StringComparison.OrdinalIgnoreCase)))
+            {
+                response.Success = false;
+                response.Message = "The source must be an outgoing and the destination an incoming transaction in the same currency";
+                response.Errors.Add("Transactions do not form an outgoing-to-incoming transfer");
+                return response;
+            }
+
             // Determine transfer direction based on amounts
             var isSourceNegative = sourceTransaction.Amount < 0;
             var isDestinationPositive = destinationTransaction.Amount > 0;

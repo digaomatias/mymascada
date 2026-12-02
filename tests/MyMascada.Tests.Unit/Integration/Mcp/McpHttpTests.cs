@@ -463,6 +463,38 @@ public sealed class McpHttpTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task StrictLinkingRefusesASameSignPairThatTheLenientWebLinkAccepts()
+    {
+        // The MCP tool checks signs before linking; if an amount changes in between, the handler's
+        // strict mode must still refuse the pair on the rows it reads itself.
+        int firstId, secondId;
+        await using (var setup = _server.Services.CreateAsyncScope())
+        {
+            var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            db.Add(card);
+            await db.SaveChangesAsync();
+            var first = new Transaction { AccountId = _accountId, Amount = -70m, Description = "Fixture debit",
+                TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense };
+            var second = new Transaction { AccountId = card.Id, Amount = -70m, Description = "Fixture card charge",
+                TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense };
+            db.AddRange(first, second);
+            await db.SaveChangesAsync();
+            (firstId, secondId) = (first.Id, second.Id);
+        }
+
+        LinkTransactionsAsTransferCommand Link(bool strict) => new()
+        {
+            UserId = _owner, SourceTransactionId = firstId, DestinationTransactionId = secondId,
+            RequireOutgoingToIncoming = strict
+        };
+        await using (var strictScope = _server.Services.CreateAsyncScope())
+            Assert.False((await strictScope.ServiceProvider.GetRequiredService<ISender>().Send(Link(true))).Success);
+        await using (var lenientScope = _server.Services.CreateAsyncScope())
+            Assert.True((await lenientScope.ServiceProvider.GetRequiredService<ISender>().Send(Link(false))).Success);
+    }
+
+    [Fact]
     public async Task CreatesUpdatesAndPreviewsPersonalRulesWithoutAssigningTransactions()
     {
         using var http = CreateHttp(_owner);

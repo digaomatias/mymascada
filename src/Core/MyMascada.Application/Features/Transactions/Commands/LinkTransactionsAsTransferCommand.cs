@@ -32,4 +32,12 @@ public class LinkTransactionsAsTransferCommand : IRequest<ConfirmTransfersRespon
     /// Optional notes for the transfer
     /// </summary>
     public string? Notes { get; set; }
+
+    /// <summary>
+    /// Refuse the pair unless the source is negative (money out), the destination positive (money
+    /// in) and both accounts use the same currency, checked on the rows as read inside the link's
+    /// transaction. Callers that validated the pair beforehand (the MCP tool) set this so a change
+    /// made in between cannot slip through; the web app keeps its more lenient matching.
+    /// </summary>
+    public bool RequireOutgoingToIncoming { get; set; }
 }
