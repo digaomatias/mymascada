@@ -147,6 +147,42 @@ public sealed class McpHttpTests : IAsyncLifetime
         _connectionId = connection.Id;
     }
 
+
+    [Fact]
+    public async Task ResultsMatchTheirPublishedOutputSchemas()
+    {
+        // Clients such as OpenBot validate structured results against each tool's output schema and
+        // reject the whole reply when a required property is missing, so null fields must be sent.
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var schemas = (await client.ListToolsAsync()).ToDictionary(t => t.Name, t => t.ProtocolTool.OutputSchema);
+
+        (string Tool, Dictionary<string, object?> Args)[] calls =
+        [
+            ("list_accounts", Args()),
+            ("get_account", Args(("accountId", _accountId))),
+            ("list_transactions", Args()),
+            ("get_transaction", Args(("transactionId", _transactionId))),
+            ("list_categories", Args()),
+            ("list_rules", Args()),
+            ("list_bank_connections", Args()),
+            ("get_bank_connection", Args(("connectionId", _connectionId)))
+        ];
+        foreach (var (tool, args) in calls)
+        {
+            var result = Success(await client.CallToolAsync(tool, args));
+            Assert.True(schemas[tool].HasValue, $"{tool} publishes no output schema");
+            var errors = new List<string>();
+            SchemaCheck.Validate(schemas[tool]!.Value, schemas[tool]!.Value, result, tool, errors);
+            Assert.True(errors.Count == 0, string.Join("\n", errors));
+        }
+
+        // The fixture's transaction has no category, notes or user description: they come back as null.
+        var row = Success(await client.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("categoryId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, row.GetProperty("notes").ValueKind);
+    }
+
     [Fact]
     public async Task SdkDiscoversToolsAndSearchesOnlyAccessibleTransactions()
     {
@@ -499,6 +535,89 @@ public sealed class McpHttpTests : IAsyncLifetime
         var content = result.StructuredContent.Value;
         Assert.Equal(code, content.GetProperty("code").GetString());
         return content;
+    }
+
+    /// <summary>
+    /// The parts of JSON Schema the SDK emits for tool results: type (with null), required,
+    /// properties, items, enum, anyOf/oneOf and local $ref.
+    /// </summary>
+    private static class SchemaCheck
+    {
+        public static void Validate(JsonElement root, JsonElement schema, JsonElement value, string path, List<string> errors)
+        {
+            if (schema.ValueKind != JsonValueKind.Object)
+                return;
+            if (schema.TryGetProperty("$ref", out var reference))
+            {
+                Validate(root, Resolve(root, reference.GetString()!), value, path, errors);
+                return;
+            }
+            foreach (var keyword in new[] { "anyOf", "oneOf" })
+            {
+                if (schema.TryGetProperty(keyword, out var options) &&
+                    !options.EnumerateArray().Any(option => Passes(root, option, value)))
+                    errors.Add($"{path}: matches no {keyword} option");
+            }
+            if (schema.TryGetProperty("type", out var type))
+            {
+                var allowed = type.ValueKind == JsonValueKind.Array
+                    ? type.EnumerateArray().Select(t => t.GetString()!).ToArray()
+                    : [type.GetString()!];
+                if (!allowed.Any(t => IsType(value, t)))
+                {
+                    errors.Add($"{path}: {value.ValueKind} is not {string.Join("|", allowed)}");
+                    return;
+                }
+            }
+            if (schema.TryGetProperty("enum", out var values) && value.ValueKind != JsonValueKind.Null &&
+                !values.EnumerateArray().Any(v => v.GetRawText() == value.GetRawText()))
+                errors.Add($"{path}: {value.GetRawText()} is not in enum");
+            if (value.ValueKind == JsonValueKind.Object)
+            {
+                if (schema.TryGetProperty("required", out var required))
+                    foreach (var name in required.EnumerateArray().Select(r => r.GetString()!))
+                        if (!value.TryGetProperty(name, out _))
+                            errors.Add($"{path}.{name}: required but missing");
+                if (schema.TryGetProperty("properties", out var properties))
+                    foreach (var property in properties.EnumerateObject())
+                        if (value.TryGetProperty(property.Name, out var child))
+                            Validate(root, property.Value, child, $"{path}.{property.Name}", errors);
+            }
+            if (value.ValueKind == JsonValueKind.Array && schema.TryGetProperty("items", out var items))
+            {
+                var index = 0;
+                foreach (var item in value.EnumerateArray())
+                    Validate(root, items, item, $"{path}[{index++}]", errors);
+            }
+        }
+
+        private static bool Passes(JsonElement root, JsonElement schema, JsonElement value)
+        {
+            var errors = new List<string>();
+            Validate(root, schema, value, "", errors);
+            return errors.Count == 0;
+        }
+
+        private static bool IsType(JsonElement value, string type) => type switch
+        {
+            "null" => value.ValueKind == JsonValueKind.Null,
+            "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+            "string" => value.ValueKind == JsonValueKind.String,
+            "number" => value.ValueKind == JsonValueKind.Number,
+            "integer" => value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out _),
+            "array" => value.ValueKind == JsonValueKind.Array,
+            "object" => value.ValueKind == JsonValueKind.Object,
+            _ => true
+        };
+
+        private static JsonElement Resolve(JsonElement root, string reference)
+        {
+            Assert.StartsWith("#", reference);
+            var node = root;
+            foreach (var segment in reference[1..].Split('/', StringSplitOptions.RemoveEmptyEntries))
+                node = node.GetProperty(segment.Replace("~1", "/").Replace("~0", "~"));
+            return node;
+        }
     }
 
     private sealed class RequestProbe
