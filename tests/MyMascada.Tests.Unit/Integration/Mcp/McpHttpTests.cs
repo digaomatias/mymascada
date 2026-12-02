@@ -153,6 +153,15 @@ public sealed class McpHttpTests : IAsyncLifetime
     {
         // Clients such as OpenBot validate structured results against each tool's output schema and
         // reject the whole reply when a required property is missing, so null fields must be sent.
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            // A rule with its optional fields empty, so list_rules returns a row and not just the page.
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(new CategorizationRule { UserId = _owner, Name = "Fixture rule", CategoryId = _categoryId,
+                Type = RuleType.Contains, Pattern = "GROCER" });
+            await db.SaveChangesAsync();
+        }
+
         using var http = CreateHttp(_owner);
         await using var client = await ConnectAsync(http);
         var schemas = (await client.ListToolsAsync()).ToDictionary(t => t.Name, t => t.ProtocolTool.OutputSchema);
@@ -175,6 +184,8 @@ public sealed class McpHttpTests : IAsyncLifetime
             var errors = new List<string>();
             SchemaCheck.Validate(schemas[tool]!.Value, schemas[tool]!.Value, result, tool, errors);
             Assert.True(errors.Count == 0, string.Join("\n", errors));
+            if (tool == "list_rules")
+                Assert.NotEmpty(result.GetProperty("items").EnumerateArray());
         }
 
         // The fixture's transaction has no category, notes or user description: they come back as null.
@@ -538,26 +549,26 @@ public sealed class McpHttpTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The parts of JSON Schema the SDK emits for tool results: type (with null), required,
-    /// properties, items, enum, anyOf/oneOf and local $ref.
+    /// The parts of JSON Schema the SDK emits for tool results: true/false schemas, type (with
+    /// null), required, properties, additionalProperties, items, enum, anyOf, oneOf and local $ref.
     /// </summary>
     private static class SchemaCheck
     {
         public static void Validate(JsonElement root, JsonElement schema, JsonElement value, string path, List<string> errors)
         {
+            if (schema.ValueKind == JsonValueKind.False)
+                errors.Add($"{path}: the schema allows no value");
             if (schema.ValueKind != JsonValueKind.Object)
                 return;
+            // Keywords beside $ref still apply (draft 2019-09 and later), so no early return.
             if (schema.TryGetProperty("$ref", out var reference))
-            {
                 Validate(root, Resolve(root, reference.GetString()!), value, path, errors);
-                return;
-            }
-            foreach (var keyword in new[] { "anyOf", "oneOf" })
-            {
-                if (schema.TryGetProperty(keyword, out var options) &&
-                    !options.EnumerateArray().Any(option => Passes(root, option, value)))
-                    errors.Add($"{path}: matches no {keyword} option");
-            }
+            if (schema.TryGetProperty("anyOf", out var anyOf) &&
+                !anyOf.EnumerateArray().Any(option => Passes(root, option, value)))
+                errors.Add($"{path}: matches no anyOf option");
+            if (schema.TryGetProperty("oneOf", out var oneOf) &&
+                oneOf.EnumerateArray().Count(option => Passes(root, option, value)) != 1)
+                errors.Add($"{path}: does not match exactly one oneOf option");
             if (schema.TryGetProperty("type", out var type))
             {
                 var allowed = type.ValueKind == JsonValueKind.Array
@@ -569,7 +580,7 @@ public sealed class McpHttpTests : IAsyncLifetime
                     return;
                 }
             }
-            if (schema.TryGetProperty("enum", out var values) && value.ValueKind != JsonValueKind.Null &&
+            if (schema.TryGetProperty("enum", out var values) &&
                 !values.EnumerateArray().Any(v => v.GetRawText() == value.GetRawText()))
                 errors.Add($"{path}: {value.GetRawText()} is not in enum");
             if (value.ValueKind == JsonValueKind.Object)
@@ -578,10 +589,15 @@ public sealed class McpHttpTests : IAsyncLifetime
                     foreach (var name in required.EnumerateArray().Select(r => r.GetString()!))
                         if (!value.TryGetProperty(name, out _))
                             errors.Add($"{path}.{name}: required but missing");
-                if (schema.TryGetProperty("properties", out var properties))
+                var hasProperties = schema.TryGetProperty("properties", out var properties);
+                if (hasProperties)
                     foreach (var property in properties.EnumerateObject())
                         if (value.TryGetProperty(property.Name, out var child))
                             Validate(root, property.Value, child, $"{path}.{property.Name}", errors);
+                if (schema.TryGetProperty("additionalProperties", out var additional))
+                    foreach (var member in value.EnumerateObject())
+                        if (!hasProperties || !properties.TryGetProperty(member.Name, out _))
+                            Validate(root, additional, member.Value, $"{path}.{member.Name}", errors);
             }
             if (value.ValueKind == JsonValueKind.Array && schema.TryGetProperty("items", out var items))
             {
