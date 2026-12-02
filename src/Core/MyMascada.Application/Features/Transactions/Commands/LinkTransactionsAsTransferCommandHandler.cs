@@ -50,6 +50,11 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
             // transaction cannot both succeed, and a failure part-way leaves nothing linked.
             await using var dbTransaction = await _unitOfWork.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
 
+            // The caller may already have loaded these rows into this request's context (the MCP tool
+            // checks the pair first), and a tracked query would hand back those copies unrefreshed.
+            // Forget them so the checks below see the rows as they are inside this transaction.
+            _unitOfWork.DiscardPendingChanges();
+
             // Get both transactions (tracked, so only the properties set below are written)
             var sourceTransaction = await _transactionRepository.GetByIdAsync(request.SourceTransactionId, request.UserId);
             var destinationTransaction = await _transactionRepository.GetByIdAsync(request.DestinationTransactionId, request.UserId);
@@ -70,12 +75,13 @@ public class LinkTransactionsAsTransferCommandHandler : IRequestHandler<LinkTran
                 return response;
             }
 
-            // Verify the user has modify permission on both accounts (owner or Manager role)
-            if (!await _accountAccessService.CanModifyAccountAsync(request.UserId, sourceTransaction.AccountId))
+            // Verify the user has modify permission on both accounts (owner or Manager role), and hold
+            // any Manager share until the commit so it cannot be revoked part-way through
+            if (!await _accountAccessService.LockWriteAccessAsync(request.UserId, sourceTransaction.AccountId, cancellationToken))
             {
                 throw new UnauthorizedAccessException("You do not have permission to modify transactions on the source account.");
             }
-            if (!await _accountAccessService.CanModifyAccountAsync(request.UserId, destinationTransaction.AccountId))
+            if (!await _accountAccessService.LockWriteAccessAsync(request.UserId, destinationTransaction.AccountId, cancellationToken))
             {
                 throw new UnauthorizedAccessException("You do not have permission to modify transactions on the destination account.");
             }

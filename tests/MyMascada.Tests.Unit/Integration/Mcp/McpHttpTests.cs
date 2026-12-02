@@ -21,6 +21,7 @@ using NSubstitute;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.BankConnections.DTOs;
 using MyMascada.Application.Features.Categorization.Services;
+using MyMascada.Application.Features.Transactions.Commands;
 using MyMascada.Application.Features.Transactions.DTOs;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Domain.Entities;
@@ -80,7 +81,8 @@ public sealed class McpHttpTests : IAsyncLifetime
             .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)));
         services.AddScoped<IUnitOfWork, UnitOfWork>();
         services.AddScoped<ICurrentUserService, CurrentUserService>();
-        services.AddScoped<IAccountAccessService, AccountAccessService>();
+        services.AddScoped<AccountAccessService>();
+        services.AddScoped<IAccountAccessService, InMemoryWriteLockAccess>();
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<ITransactionQueryService, TransactionQueryService>();
         services.AddScoped<ITransactionRepository, TransactionRepository>();
@@ -424,6 +426,43 @@ public sealed class McpHttpTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LinkingRereadsARowThatAnotherRequestLinkedAfterItWasLoaded()
+    {
+        await using var scope = _server.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+        db.Add(card);
+        await db.SaveChangesAsync();
+        var credit = new Transaction { AccountId = card.Id, Amount = 32m, Description = "Fixture payment received",
+            TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Income };
+        db.Add(credit);
+        await db.SaveChangesAsync();
+
+        // This request has both rows tracked unlinked, as the MCP tool's pre-check leaves them...
+        Assert.Null((await db.Transactions.SingleAsync(t => t.Id == _transactionId)).TransferId);
+        // ...when another request links the debit elsewhere.
+        var elsewhere = Guid.NewGuid();
+        await using (var other = _server.Services.CreateAsyncScope())
+        {
+            var otherDb = other.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await otherDb.Transactions.SingleAsync(t => t.Id == _transactionId)).TransferId = elsewhere;
+            await otherDb.SaveChangesAsync();
+        }
+
+        var result = await scope.ServiceProvider.GetRequiredService<ISender>().Send(new LinkTransactionsAsTransferCommand
+        {
+            UserId = _owner, SourceTransactionId = _transactionId, DestinationTransactionId = credit.Id
+        });
+
+        Assert.False(result.Success);
+        await using var check = _server.Services.CreateAsyncScope();
+        var checkDb = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.Equal(elsewhere, (await checkDb.Transactions.SingleAsync(t => t.Id == _transactionId)).TransferId);
+        Assert.Null((await checkDb.Transactions.SingleAsync(t => t.Id == credit.Id)).TransferId);
+        Assert.Equal(0, await checkDb.Transfers.CountAsync());
+    }
+
+    [Fact]
     public async Task CreatesUpdatesAndPreviewsPersonalRulesWithoutAssigningTransactions()
     {
         using var http = CreateHttp(_owner);
@@ -721,6 +760,21 @@ public sealed class McpHttpTests : IAsyncLifetime
                 node = node.GetProperty(segment.Replace("~1", "/").Replace("~0", "~"));
             return node;
         }
+    }
+
+    /// <summary>
+    /// The in-memory provider has no transactions or row locks, so the PostgreSQL FOR SHARE lock is
+    /// replaced by the same owner-or-Manager check without it. Everything else is the real service.
+    /// </summary>
+    private sealed class InMemoryWriteLockAccess(AccountAccessService inner) : IAccountAccessService
+    {
+        public Task<IReadOnlySet<int>> GetAccessibleAccountIdsAsync(Guid userId) => inner.GetAccessibleAccountIdsAsync(userId);
+        public Task<bool> CanAccessAccountAsync(Guid userId, int accountId) => inner.CanAccessAccountAsync(userId, accountId);
+        public Task<bool> CanModifyAccountAsync(Guid userId, int accountId) => inner.CanModifyAccountAsync(userId, accountId);
+        public Task<bool> LockWriteAccessAsync(Guid userId, int accountId, CancellationToken cancellationToken = default) =>
+            inner.CanModifyAccountAsync(userId, accountId);
+        public Task<bool> IsOwnerAsync(Guid userId, int accountId) => inner.IsOwnerAsync(userId, accountId);
+        public Task<Guid?> GetAccountOwnerIdAsync(int accountId) => inner.GetAccountOwnerIdAsync(accountId);
     }
 
     private sealed class RequestProbe
