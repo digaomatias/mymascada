@@ -1,8 +1,11 @@
 using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.RateLimiting;
+using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.AspNetCore.Authentication;
 using ModelContextProtocol.Authentication;
@@ -17,6 +20,16 @@ public static class McpServiceExtensions
     private const string Path = "/mcp";
     private const string Policy = "MyMascadaMcp";
     private const long MaxBodyBytes = 64 * 1024;
+
+    /// <summary>
+    /// Tool results keep their null properties. Each output schema lists every record property as
+    /// required (nullable ones typed as "T or null"), and clients that validate results against it,
+    /// such as OpenBot, reject a reply that leaves one out. The SDK's default options omit nulls.
+    /// </summary>
+    internal static readonly JsonSerializerOptions ToolJson = new(McpJsonUtilities.DefaultOptions)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never
+    };
 
     /// <summary>
     /// The endpoint is opt-in outside Development so that deploying the code does not expose it.
@@ -87,12 +100,12 @@ public static class McpServiceExtensions
                 (request, cancellationToken) => McpToolRequests.InvokeAsync(next, request, cancellationToken))
             .AddListToolsFilter(next =>
                 (request, cancellationToken) => McpToolRequests.ListAsync(next, request, cancellationToken)))
-        .WithTools<AccountTools>()
-        .WithTools<TransactionTools>()
-        .WithTools<CategoryTools>()
-        .WithTools<RuleTools>()
-        .WithTools<BankTools>()
-        .WithTools<InsightTools>();
+        .WithTools<AccountTools>(ToolJson)
+        .WithTools<TransactionTools>(ToolJson)
+        .WithTools<CategoryTools>(ToolJson)
+        .WithTools<RuleTools>(ToolJson)
+        .WithTools<BankTools>(ToolJson)
+        .WithTools<InsightTools>(ToolJson);
 
         return services;
     }
