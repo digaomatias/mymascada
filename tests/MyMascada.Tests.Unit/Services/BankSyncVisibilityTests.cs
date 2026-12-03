@@ -334,6 +334,33 @@ public sealed class BankSyncVisibilityTests
     }
 
     [Fact]
+    public async Task ASyncAllJobReportsWhatEachConnectionCommittedEvenIfPublishingFails()
+    {
+        var tracker = new InMemoryBankSyncJobTracker();
+        tracker.Register("job", _userId, "all", new[] { 7, 8, 9 });
+        var sync = Substitute.For<IBankSyncService>();
+        sync.SyncAccountAsync(7, BankSyncType.Manual, Arg.Any<CancellationToken>())
+            .Returns(BankSyncResult.Success(7, 31, 3, 2, 1, DateTime.UtcNow, new List<int> { 90, 91 }));
+        sync.SyncAccountAsync(8, BankSyncType.Manual, Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("boom"));
+        sync.SyncAccountAsync(9, BankSyncType.Manual, Arg.Any<CancellationToken>())
+            .Returns(BankSyncResult.Success(9, 33, 0, 0, 0, DateTime.UtcNow));
+        var mediator = Substitute.For<MediatR.IMediator>();
+        mediator.Publish(Arg.Any<MyMascada.Application.Events.TransactionsCreatedEvent>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("bus"));
+        var jobs = new BankSyncJobService(Substitute.For<Hangfire.IBackgroundJobClient>(), sync,
+            mediator, Substitute.For<IApplicationLogger<BankSyncJobService>>(), tracker);
+
+        await jobs.ProcessAllConnectionsSyncJobAsync("job", _userId, new[] { 7, 8, 9 });
+
+        var status = tracker.GetStatus("job", _userId);
+        status.Status.Should().Be("completed_with_errors");
+        status.Connections.Should().Equal(
+            new BankSyncConnectionResultDto(7, 31, true, 2, 1),
+            new BankSyncConnectionResultDto(8, null, false, 0, 0),
+            new BankSyncConnectionResultDto(9, 33, true, 0, 0));
+    }
+
+    [Fact]
     public async Task NoBalanceIsFetchedWhenWriteAccessWasLostDuringTheSync()
     {
         AnalysisReturns(Item("Coffee", -12.5m));

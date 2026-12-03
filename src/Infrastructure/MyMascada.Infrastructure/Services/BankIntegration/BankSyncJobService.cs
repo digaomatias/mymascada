@@ -145,9 +145,10 @@ public class BankSyncJobService : IBankSyncJobService
             // On shutdown, throw so Hangfire runs the job again after the restart. Re-syncing the
             // connections already done is safe: duplicate detection skips what they imported.
             shutdown.ThrowIfCancellationRequested();
+            BankSyncResult? result = null;
             try
             {
-                var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
+                result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
 
                 // Publish committed imports before honouring shutdown (see the single-connection job).
                 if (result.IsSuccess && result.ImportedTransactionIds.Any())
@@ -169,7 +170,12 @@ public class BankSyncJobService : IBankSyncJobService
             catch (Exception ex) when (!shutdown.IsCancellationRequested)
             {
                 hadErrors = true;
-                _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");
+                // If the sync returned before the failure (e.g. publishing its imports), report what
+                // it committed; the job still ends completed_with_errors.
+                if (result != null)
+                    _tracker.RecordConnectionResult(trackingId, result);
+                else
+                    _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");
                 _logger.LogError(
                     ex,
                     "Background sync-all job {TrackingId} failed while processing connection {ConnectionId}",
