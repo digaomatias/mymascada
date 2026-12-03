@@ -148,7 +148,9 @@ public class AkahuBankProvider : IBankProvider
                 account.Balance.Current,
                 account.Balance.Available,
                 account.Balance.Currency,
-                account.Balance.UpdatedAt ?? DateTime.UtcNow);
+                // Akahu serves a cached balance between refreshes; refreshed.balance says when it
+                // last came from the bank. Unknown stays null rather than pretending it is current.
+                account.Refreshed?.Balance ?? account.Balance.UpdatedAt);
         }
         catch (UnauthorizedAccessException ex)
         {

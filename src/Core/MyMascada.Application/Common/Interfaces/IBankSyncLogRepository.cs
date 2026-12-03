@@ -54,6 +54,12 @@ public interface IBankSyncLogRepository
     Task SaveOutcomeAsync(BankSyncLog syncLog, CancellationToken ct = default);
 
     /// <summary>
+    /// The stored details of the given sync logs, keyed by log ID, for logs of connections the
+    /// user owns on accounts the user can still read. Other logs are left out.
+    /// </summary>
+    Task<IReadOnlyDictionary<int, string?>> GetDetailsForOwnerAsync(Guid userId, IReadOnlyCollection<int> syncLogIds, CancellationToken ct = default);
+
+    /// <summary>
     /// Gets sync statistics for a bank connection.
     /// </summary>
     /// <param name="bankConnectionId">The bank connection ID</param>

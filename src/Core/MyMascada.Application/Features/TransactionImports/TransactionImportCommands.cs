@@ -263,3 +263,29 @@ public sealed class UndoTransactionImportCommandHandler(
         }
     }
 }
+
+/// <summary>The user's committed import batches, newest first, so a batch can be found again to undo it.</summary>
+public sealed record ListTransactionImportsQuery(Guid UserId, int? AccountId, int Skip, int Take)
+    : IRequest<IReadOnlyList<TransactionImportSummary>>;
+
+public sealed class ListTransactionImportsQueryHandler(ITransactionImportRepository imports)
+    : IRequestHandler<ListTransactionImportsQuery, IReadOnlyList<TransactionImportSummary>>
+{
+    public async Task<IReadOnlyList<TransactionImportSummary>> Handle(ListTransactionImportsQuery request, CancellationToken cancellationToken)
+    {
+        var batches = await imports.ListCommittedAsync(request.UserId, request.AccountId, request.Skip, request.Take, cancellationToken);
+
+        // Counts and totals come from the batch's stored rows: one page holds at most a few
+        // thousand rows, and the transactions an undo soft-deleted still belong to the batch.
+        return batches.Select(batch =>
+        {
+            var rows = JsonSerializer.Deserialize<List<ImportRowResult>>(batch.RowsJson, TransactionImportRules.Json)!
+                .ToDictionary(r => r.Index, r => r.Row);
+            var committed = JsonSerializer.Deserialize<List<ImportedRow>>(batch.CommittedRowsJson, TransactionImportRules.Json)!
+                .Select(r => rows[r.Index]).ToList();
+            return new TransactionImportSummary(batch.BatchId, batch.AccountId, batch.AccountName, batch.Currency,
+                batch.CommittedAt, batch.UndoneAt, committed.Count, committed.Sum(r => r.Amount),
+                committed.Min(r => r.Date), committed.Max(r => r.Date));
+        }).ToList();
+    }
+}

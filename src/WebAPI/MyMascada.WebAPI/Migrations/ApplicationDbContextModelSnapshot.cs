@@ -568,6 +568,22 @@ namespace MyMascada.WebAPI.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<decimal?>("ProviderAvailableBalance")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("ProviderBalance")
+                        .HasColumnType("numeric");
+
+                    b.Property<DateTime?>("ProviderBalanceAsOf")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProviderBalanceCurrency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
+                    b.Property<DateTime?>("ProviderBalanceFetchedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("ProviderId")
                         .IsRequired()
                         .HasMaxLength(50)

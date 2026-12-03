@@ -57,6 +57,21 @@ public sealed class ImportTools(McpToolContext context)
             receipt.LedgerBalance, receipt.AlreadyUndone);
     }
 
+    [McpServerTool(Name = "list_transaction_imports", ReadOnly = true, Destructive = false, Idempotent = true,
+        OpenWorld = false, UseStructuredContent = true)]
+    [Description("List your committed import batches, newest first, optionally for one account, to find a batchId for undo_transaction_import. Each batch shows its account, when it was committed, how many transactions it added, their total and date range, and undoneAt if it was undone.")]
+    public async Task<McpPage<McpImportBatch>> ListAsync(int? accountId = null, int page = 1, int pageSize = 25,
+        CancellationToken cancellationToken = default)
+    {
+        McpValidation.PositiveId(accountId);
+        McpValidation.Page(page, pageSize);
+        var batches = await context.Sender.Send(new ListTransactionImportsQuery(
+            context.UserId, accountId, (page - 1) * pageSize, pageSize + 1), cancellationToken);
+        return new McpPage<McpImportBatch>(batches.Take(pageSize).Select(b => new McpImportBatch(b.BatchId, b.AccountId,
+            b.AccountName, b.Currency, b.CommittedAt, b.UndoneAt, b.TransactionCount, b.Total, b.FirstDate, b.LastDate)).ToList(),
+            page, pageSize, batches.Count > pageSize);
+    }
+
     private static bool IsValid(McpImportRow? row) =>
         row is not null && row.Amount != 0 && decimal.Round(row.Amount, 2) == row.Amount && Math.Abs(row.Amount) < 1_000_000_000_000m &&
         row.Date.Year is >= 1900 and <= 2200 &&
@@ -107,6 +122,9 @@ public sealed record McpImportedRow(int Index, int TransactionId);
 
 public sealed record McpImportReceipt(Guid BatchId, int AccountId, IReadOnlyList<McpImportedRow> Transactions,
     decimal LedgerChange, decimal LedgerBalance, bool AlreadyCommitted);
+
+public sealed record McpImportBatch(Guid BatchId, int AccountId, string AccountName, string Currency,
+    DateTime CommittedAt, DateTime? UndoneAt, int TransactionCount, decimal Total, DateOnly FirstDate, DateOnly LastDate);
 
 public sealed record McpImportUndoReceipt(Guid BatchId, int AccountId, int RemovedCount, decimal LedgerChange,
     decimal LedgerBalance, bool AlreadyUndone);

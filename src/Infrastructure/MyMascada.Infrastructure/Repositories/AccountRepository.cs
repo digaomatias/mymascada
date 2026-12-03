@@ -38,7 +38,15 @@ public class AccountRepository : IAccountRepository
                         .FirstOrDefault(),
                 a.CurrentBalance + a.Transactions.Where(t => t.Status != TransactionStatus.Cancelled)
                     .Sum(t => (decimal?)t.Amount).GetValueOrDefault(),
-                a.BankConnection != null && a.BankConnection.UserId == userId ? a.BankConnection.LastSyncAt : null))
+                a.BankConnection != null && a.BankConnection.UserId == userId ? a.BankConnection.LastSyncAt : null,
+                a.BankConnection != null && a.BankConnection.UserId == userId &&
+                a.BankConnection.ProviderBalance != null && a.BankConnection.ProviderBalanceCurrency != null &&
+                a.BankConnection.ProviderBalanceFetchedAt != null
+                    ? new BankReportedBalance(
+                        a.BankConnection.ProviderBalance.Value, a.BankConnection.ProviderAvailableBalance,
+                        a.BankConnection.ProviderBalanceCurrency, a.BankConnection.ProviderBalanceAsOf,
+                        a.BankConnection.ProviderBalanceFetchedAt.Value)
+                    : null))
             .ToListAsync(cancellationToken);
     }
 

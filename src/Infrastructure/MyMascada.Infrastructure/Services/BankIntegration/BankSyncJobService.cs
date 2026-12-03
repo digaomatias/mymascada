@@ -87,10 +87,12 @@ public class BankSyncJobService : IBankSyncJobService
     {
         _tracker.MarkRunning(trackingId);
         var shutdown = ShutdownToken(performContext);
+        BankSyncResult? result = null;
+        var recorded = false;
 
         try
         {
-            var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
+            result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
 
             // Publish committed imports first: a rerun would see them as duplicates and never
             // publish them, so their categorization would be skipped.
@@ -106,10 +108,20 @@ public class BankSyncJobService : IBankSyncJobService
                 shutdown.ThrowIfCancellationRequested();
 
             _tracker.RecordConnectionResult(trackingId, result);
+            recorded = true;
             _tracker.MarkCompleted(trackingId, result.IsSuccess ? BankSyncJobTerminalStatus.Succeeded : BankSyncJobTerminalStatus.Failed);
         }
         catch (Exception ex)
         {
+            // Report the connection's outcome: what the sync returned if it got that far (its
+            // imports are committed), otherwise a failure. A shutdown leaves that to Hangfire's rerun.
+            if (!recorded && !shutdown.IsCancellationRequested)
+            {
+                if (result != null)
+                    _tracker.RecordConnectionResult(trackingId, result);
+                else
+                    _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");
+            }
             _tracker.MarkFailed(trackingId, "The sync failed. Please try again.");
             _logger.LogError(ex, "Background bank sync job {TrackingId} failed for connection {ConnectionId}", trackingId, connectionId);
             throw;
@@ -133,9 +145,10 @@ public class BankSyncJobService : IBankSyncJobService
             // On shutdown, throw so Hangfire runs the job again after the restart. Re-syncing the
             // connections already done is safe: duplicate detection skips what they imported.
             shutdown.ThrowIfCancellationRequested();
+            BankSyncResult? result = null;
             try
             {
-                var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
+                result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
 
                 // Publish committed imports before honouring shutdown (see the single-connection job).
                 if (result.IsSuccess && result.ImportedTransactionIds.Any())
@@ -157,7 +170,12 @@ public class BankSyncJobService : IBankSyncJobService
             catch (Exception ex) when (!shutdown.IsCancellationRequested)
             {
                 hadErrors = true;
-                _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");
+                // If the sync returned before the failure (e.g. publishing its imports), report what
+                // it committed; the job still ends completed_with_errors.
+                if (result != null)
+                    _tracker.RecordConnectionResult(trackingId, result);
+                else
+                    _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");
                 _logger.LogError(
                     ex,
                     "Background sync-all job {TrackingId} failed while processing connection {ConnectionId}",
@@ -225,7 +243,8 @@ public sealed class InMemoryBankSyncJobTracker
                 FailedConnections = state.FailedConnections,
                 TransactionsImported = state.TransactionsImported,
                 TransactionsSkipped = state.TransactionsSkipped,
-                ErrorMessage = state.ErrorMessage
+                ErrorMessage = state.ErrorMessage,
+                Connections = state.ConnectionResults.ToArray()
             };
         }
     }
@@ -253,6 +272,9 @@ public sealed class InMemoryBankSyncJobTracker
             state.TransactionsImported += result.TransactionsImported;
             state.TransactionsSkipped += result.TransactionsSkipped;
             state.LastUpdatedAt = DateTime.UtcNow;
+            state.ConnectionResults.Add(new BankSyncConnectionResultDto(
+                result.BankConnectionId, result.SyncLogId > 0 ? result.SyncLogId : null, result.IsSuccess,
+                result.TransactionsImported, result.TransactionsSkipped));
 
             if (!result.IsSuccess)
             {
@@ -275,6 +297,7 @@ public sealed class InMemoryBankSyncJobTracker
             state.CompletedConnections++;
             state.FailedConnections++;
             state.LastUpdatedAt = DateTime.UtcNow;
+            state.ConnectionResults.Add(new BankSyncConnectionResultDto(connectionId, null, false, 0, 0));
             state.ErrorMessage = AppendError(
                 state.ErrorMessage,
                 $"Connection {connectionId}: {errorMessage}");
@@ -350,6 +373,7 @@ internal sealed class BankSyncJobState
     public int TransactionsImported { get; set; }
     public int TransactionsSkipped { get; set; }
     public string? ErrorMessage { get; set; }
+    public List<BankSyncConnectionResultDto> ConnectionResults { get; } = new();
 }
 
 public enum BankSyncJobTerminalStatus

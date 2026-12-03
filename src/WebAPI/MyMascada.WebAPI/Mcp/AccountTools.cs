@@ -9,7 +9,7 @@ public sealed class AccountTools(McpToolContext context)
 {
     [McpServerTool(Name = "list_accounts", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("List owned and accepted shared accounts with currency and role. Ledger balance uses the account's stored base plus non-canceled transactions. Last successful bank sync is available to owners.")]
+    [Description("List owned and accepted shared accounts with currency and role. Ledger balance uses the account's stored base plus non-canceled transactions. Last successful bank sync and the bank-reported balance are shown to the bank connection's owner.")]
     public async Task<McpPage<AccountOverview>> ListAsync(
         int page = 1, int pageSize = 50, CancellationToken cancellationToken = default)
     {
@@ -21,7 +21,7 @@ public sealed class AccountTools(McpToolContext context)
 
     [McpServerTool(Name = "get_account", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("Get one accessible account, its ledger balance, currency, sharing role and owner-visible bank sync freshness.")]
+    [Description("Get one accessible account, its ledger balance, currency, sharing role and, for the bank connection's owner, bank sync freshness and bankReportedBalance: the balance the bank last reported during a sync, with when the bank last refreshed it (asOfUtc, null when the provider did not say) and when MyMascada fetched it (fetchedAtUtc). It can include pending transactions not yet synced, so a gap with the ledger balance is not by itself an error; for credit cards the bank's sign convention may differ from the ledger's. Null if no sync has fetched one.")]
     public async Task<AccountOverview> GetAsync(int accountId, CancellationToken cancellationToken)
     {
         McpValidation.PositiveId(accountId);

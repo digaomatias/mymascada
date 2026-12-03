@@ -478,6 +478,8 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.ExternalAccountName).HasMaxLength(200);
             entity.Property(e => e.EncryptedSettings); // No max length - can be large encrypted JSON
             entity.Property(e => e.LastSyncError).HasMaxLength(1000);
+            // Unconstrained numeric like Accounts.CurrentBalance, so the provider's figure is kept as sent.
+            entity.Property(e => e.ProviderBalanceCurrency).HasMaxLength(3);
 
             // One active connection per account (the 1:1 with Account below relies on
             // this uniqueness). Filtered to non-deleted rows because connections are

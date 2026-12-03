@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.BankConnections.DTOs;
 using MyMascada.Application.Features.ImportReview.DTOs;
+using MyMascada.Domain.Common;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
 using MyMascada.Infrastructure.Services.BankIntegration.Providers;
@@ -93,6 +94,12 @@ public class BankSyncService : IBankSyncService
     private static readonly ConcurrentDictionary<int, SemaphoreSlim> ConnectionGates = new();
 
     private const string NoWriteAccessError = "The connection owner no longer has write access to this account";
+
+    /// <summary>
+    /// How long the optional balance fetch may hold the connection's sync gate once the import has
+    /// committed.
+    /// </summary>
+    public TimeSpan ProviderBalanceTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <inheritdoc />
     public async Task<BankSyncResult> SyncAccountAsync(int bankConnectionId, BankSyncType syncType, CancellationToken ct = default)
@@ -213,6 +220,7 @@ public class BankSyncService : IBankSyncService
             if (fetchResult.Transactions.Count == 0)
             {
                 _logger.LogInformation("No transactions to process for connection {ConnectionId}", bankConnectionId);
+                await RecordProviderBalanceAsync(provider, config, connection.Id, ct);
                 return await CompleteSyncSuccessAsync(syncLog, connection, 0, 0);
             }
 
@@ -304,6 +312,7 @@ public class BankSyncService : IBankSyncService
             var skipped = 0;
             var createdTransactions = new List<Transaction>();
             var mappingIdsToRecord = new List<int>();
+            var skippedDetails = new List<SkippedBankTransaction>();
 
             var writeAccessLost = false;
 
@@ -326,11 +335,14 @@ public class BankSyncService : IBankSyncService
                         foreach (var item in analysisResult.ReviewItems)
                         {
                             // Check for exact duplicates (same external reference ID) or other high-confidence duplicates
-                            var hasExactDuplicate = item.Conflicts.Any(c =>
-                                c.Type == ConflictType.ExactDuplicate ||
-                                (c.Type == ConflictType.PotentialDuplicate && c.ConfidenceScore >= duplicateSkipConfidence));
+                            var skipReason = item.Conflicts
+                                .Where(c => c.Type == ConflictType.ExactDuplicate ||
+                                            (c.Type == ConflictType.PotentialDuplicate && c.ConfidenceScore >= duplicateSkipConfidence))
+                                .OrderBy(c => c.Type == ConflictType.ExactDuplicate ? 0 : 1)
+                                .ThenByDescending(c => c.ConfidenceScore)
+                                .FirstOrDefault();
 
-                            if (hasExactDuplicate)
+                            if (skipReason != null)
                             {
                                 _logger.LogDebug(
                                     "Skipping duplicate transaction: {Description} ({Amount:C}) - ExternalId: {ExternalId}",
@@ -338,6 +350,18 @@ public class BankSyncService : IBankSyncService
                                     item.ImportCandidate.Amount,
                                     item.ImportCandidate.ExternalReferenceId ?? "(none)");
                                 skipped++;
+                                if (skippedDetails.Count < BankSyncSkipLog.MaxEntries)
+                                {
+                                    skippedDetails.Add(new SkippedBankTransaction(
+                                        item.ImportCandidate.Date,
+                                        item.ImportCandidate.Amount,
+                                        BankSyncSkipLog.Shorten(item.ImportCandidate.Description),
+                                        skipReason.ConflictingTransaction?.Id,
+                                        skipReason.Type == ConflictType.ExactDuplicate
+                                            ? BankSyncSkipLog.SameProviderId
+                                            : BankSyncSkipLog.LikelyDuplicate,
+                                        skipReason.ConfidenceScore));
+                                }
                                 continue;
                             }
 
@@ -410,6 +434,11 @@ public class BankSyncService : IBankSyncService
                 "Bank sync completed for connection {ConnectionId}: {Imported} imported, {Skipped} skipped (duplicates)",
                 bankConnectionId, imported, skipped);
 
+            if (skipped > 0)
+                syncLog.Details = new BankSyncSkipLog(skippedDetails).Serialize();
+
+            await RecordProviderBalanceAsync(provider, config, connection.Id, ct);
+
             return await CompleteSyncSuccessAsync(syncLog, connection, imported, skipped, importedTransactionIds);
         }
         catch (Exception ex)
@@ -470,6 +499,48 @@ public class BankSyncService : IBankSyncService
             userId, successful, failed, totalImported, totalSkipped);
 
         return results;
+    }
+
+    /// <summary>
+    /// Stores the balance the provider reports for the account, for comparison with the ledger.
+    /// Best effort: a failed or slow fetch keeps the previous figure (its timestamps show its age) and
+    /// never fails the sync, whose transactions are already committed. The write is tied to the
+    /// provider account the balance came from, so a migration to another account in the meantime
+    /// is not overwritten with the old account's figure.
+    /// </summary>
+    private async Task RecordProviderBalanceAsync(IBankProvider provider, BankConnectionConfig config, int connectionId, CancellationToken ct)
+    {
+        if (!provider.SupportsBalanceFetch)
+            return;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(ProviderBalanceTimeout);
+        try
+        {
+            var balance = await provider.FetchBalanceAsync(config, timeout.Token);
+            if (balance is not { IsSuccess: true })
+            {
+                _logger.LogWarning("Could not fetch the provider balance for connection {ConnectionId}: {Error}",
+                    connectionId, balance?.ErrorMessage ?? "not supported");
+                return;
+            }
+
+            var currency = balance.Currency?.Trim().ToUpperInvariant();
+            if (currency is not { Length: 3 } || !currency.All(char.IsAsciiLetterUpper))
+            {
+                _logger.LogWarning("Ignoring the provider balance for connection {ConnectionId}: unexpected currency code", connectionId);
+                return;
+            }
+
+            var fetchedAt = DateTime.UtcNow;
+            DateTime? asOf = balance.AsOf is { } reported && reported != default ? DateTimeProvider.ToUtc(reported) : null;
+            await _connectionRepository.UpdateProviderBalanceAsync(
+                connectionId, config.ExternalAccountId, balance.CurrentBalance, balance.AvailableBalance, currency, asOf, fetchedAt, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to record the provider balance for connection {ConnectionId}", connectionId);
+        }
     }
 
     /// <summary>
@@ -632,7 +703,17 @@ public class BankSyncService : IBankSyncService
         syncLog.CompletedAt = DateTime.UtcNow;
         syncLog.TransactionsImported = imported;
         syncLog.TransactionsSkipped = skipped;
-        await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
+        try
+        {
+            await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
+        }
+        catch (Exception ex) when (syncLog.Details != null)
+        {
+            // The skip log is optional: never let it turn a committed import into a failed sync.
+            _logger.LogWarning(ex, "Could not save the skip log of sync log {SyncLogId}; saving the outcome without it", syncLog.Id);
+            syncLog.Details = null;
+            await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
+        }
 
         connection.LastSyncAt = DateTime.UtcNow;
         connection.LastSyncError = null;

@@ -217,9 +217,9 @@ public record BankBalanceResult
     public string Currency { get; init; } = "NZD";
 
     /// <summary>
-    /// Timestamp when this balance was fetched
+    /// When the provider last refreshed this balance from the bank, or null when it did not say
     /// </summary>
-    public DateTime AsOf { get; init; }
+    public DateTime? AsOf { get; init; }
 
     /// <summary>
     /// Creates a successful balance result with current timestamp
@@ -237,7 +237,7 @@ public record BankBalanceResult
     /// <summary>
     /// Creates a successful balance result with explicit timestamp
     /// </summary>
-    public static BankBalanceResult Success(decimal currentBalance, decimal? availableBalance, string currency, DateTime asOf)
+    public static BankBalanceResult Success(decimal currentBalance, decimal? availableBalance, string currency, DateTime? asOf)
         => new()
         {
             IsSuccess = true,

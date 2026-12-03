@@ -249,6 +249,11 @@ public record BankSyncJobStatusDto
     /// Aggregated error message for failed or partially failed jobs.
     /// </summary>
     public string? ErrorMessage { get; init; }
+
+    /// <summary>
+    /// Per-connection outcomes recorded so far, in completion order.
+    /// </summary>
+    public IReadOnlyList<BankSyncConnectionResultDto> Connections { get; init; } = Array.Empty<BankSyncConnectionResultDto>();
 }
 
 /// <summary>

@@ -137,7 +137,9 @@ public sealed class McpHttpTests : IAsyncLifetime
             TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.Expense };
         var connection = new BankConnection { UserId = _owner, AccountId = owned.Id, ProviderId = "fixture",
             ExternalAccountId = "private fixture account", EncryptedSettings = "private fixture settings",
-            LastSyncError = UnexpectedDetails, LastSyncAt = DateTime.UtcNow.AddDays(-1) };
+            LastSyncError = UnexpectedDetails, LastSyncAt = DateTime.UtcNow.AddDays(-1),
+            ProviderBalance = 1234.56m, ProviderAvailableBalance = 1200m, ProviderBalanceCurrency = "NZD",
+            ProviderBalanceAsOf = DateTime.UtcNow.AddHours(-2), ProviderBalanceFetchedAt = DateTime.UtcNow.AddHours(-1) };
         db.AddRange(transaction, another, transfer, foreign, connection);
         await db.SaveChangesAsync();
 
@@ -293,6 +295,10 @@ public sealed class McpHttpTests : IAsyncLifetime
         Assert.False(account.GetProperty("isOwner").GetBoolean());
         Assert.True(!account.TryGetProperty("lastSuccessfulBankSyncUtc", out var freshness) ||
             freshness.ValueKind == JsonValueKind.Null);
+        // Only the bank connection's owner sees what the bank reports.
+        Assert.Equal(JsonValueKind.Null, account.GetProperty("bankReportedBalance").ValueKind);
+        Assert.Equal(JsonValueKind.Null, Success(await manager.CallToolAsync("get_account", Args(("accountId", _accountId))))
+            .GetProperty("bankReportedBalance").ValueKind);
 
         Success(await viewer.CallToolAsync("get_transaction", Args(("transactionId", _transactionId))));
         var viewerCategory = Success(await viewer.CallToolAsync("create_category", Args(
@@ -568,6 +574,21 @@ public sealed class McpHttpTests : IAsyncLifetime
         var ids = committed.GetProperty("transactions").EnumerateArray().Select(t => t.GetProperty("transactionId").GetInt32()).ToArray();
         var batchId = committed.GetProperty("batchId").GetGuid();
 
+        // The batch can be found again, by the owner only.
+        var listed = Success(await client.CallToolAsync("list_transaction_imports", Args(("accountId", _accountId))));
+        MatchesSchema("list_transaction_imports", listed);
+        var batch = Assert.Single(listed.GetProperty("items").EnumerateArray());
+        Assert.Equal(batchId, batch.GetProperty("batchId").GetGuid());
+        Assert.Equal("Fixture checking", batch.GetProperty("accountName").GetString());
+        Assert.Equal(2, batch.GetProperty("transactionCount").GetInt32());
+        Assert.Equal(218m, batch.GetProperty("total").GetDecimal());
+        Assert.Equal(yesterday, batch.GetProperty("firstDate").GetString());
+        Assert.Equal(yesterday, batch.GetProperty("lastDate").GetString());
+        Assert.Equal(JsonValueKind.Null, batch.GetProperty("undoneAt").ValueKind);
+        Assert.Empty(Success(await manager.CallToolAsync("list_transaction_imports", Args())).GetProperty("items").EnumerateArray());
+        Assert.Empty(Success(await client.CallToolAsync("list_transaction_imports", Args(("accountId", _otherAccountId))))
+            .GetProperty("items").EnumerateArray());
+
         // Repeating the commit returns the same batch; a different selection is refused.
         var again = Success(await client.CallToolAsync("commit_transaction_import",
             Args(("previewId", previewId), ("rowIndexes", new[] { 1, 3 }))));
@@ -652,6 +673,117 @@ public sealed class McpHttpTests : IAsyncLifetime
         Assert.True(Success(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))))
             .GetProperty("alreadyUndone").GetBoolean());
         Assert.Equal(afterSync - 218m, await Ledger());
+
+        // An undone batch is still listed, with its original count and total.
+        var afterUndo = Assert.Single(Success(await client.CallToolAsync("list_transaction_imports", Args()))
+            .GetProperty("items").EnumerateArray());
+        Assert.Equal(2, afterUndo.GetProperty("transactionCount").GetInt32());
+        Assert.Equal(218m, afterUndo.GetProperty("total").GetDecimal());
+        Assert.NotEqual(JsonValueKind.Null, afterUndo.GetProperty("undoneAt").ValueKind);
+    }
+
+    [Fact]
+    public async Task TheOwnerSeesTheBankReportedBalanceBesideTheUnchangedLedger()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        decimal expectedLedger;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            expectedLedger = (await db.Accounts.FindAsync(_accountId))!.CurrentBalance +
+                db.Transactions.Where(t => t.AccountId == _accountId && t.Status != TransactionStatus.Cancelled).Sum(t => t.Amount);
+        }
+
+        var account = Success(await client.CallToolAsync("get_account", Args(("accountId", _accountId))));
+        Assert.Equal(expectedLedger, account.GetProperty("ledgerBalance").GetDecimal());
+        var reported = account.GetProperty("bankReportedBalance");
+        Assert.Equal(1234.56m, reported.GetProperty("balance").GetDecimal());
+        Assert.Equal(1200m, reported.GetProperty("availableBalance").GetDecimal());
+        Assert.Equal("NZD", reported.GetProperty("currency").GetString());
+        Assert.True(reported.GetProperty("asOfUtc").GetDateTime() < reported.GetProperty("fetchedAtUtc").GetDateTime());
+
+        var listed = Success(await client.CallToolAsync("list_accounts", Args()));
+        var row = listed.GetProperty("items").EnumerateArray().Single(a => a.GetProperty("id").GetInt32() == _accountId);
+        Assert.Equal(1234.56m, row.GetProperty("bankReportedBalance").GetProperty("balance").GetDecimal());
+
+        // A provider that does not say when it refreshed the balance leaves asOfUtc and
+        // availableBalance null, and the result still matches the output schema.
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var connection = await db.BankConnections.SingleAsync(c => c.Id == _connectionId);
+            connection.ProviderBalanceAsOf = null;
+            connection.ProviderAvailableBalance = null;
+            await db.SaveChangesAsync();
+        }
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "get_account").ProtocolTool.OutputSchema!.Value;
+        var unknownAge = Success(await client.CallToolAsync("get_account", Args(("accountId", _accountId))));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, unknownAge, "get_account", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        var unknown = unknownAge.GetProperty("bankReportedBalance");
+        Assert.Equal(1234.56m, unknown.GetProperty("balance").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, unknown.GetProperty("asOfUtc").ValueKind);
+        Assert.Equal(JsonValueKind.Null, unknown.GetProperty("availableBalance").ValueKind);
+    }
+
+    [Fact]
+    public async Task SyncJobStatusListsTheSkippedRowsOfTheCallersOwnConnectionsOnly()
+    {
+        int ownLog, foreignLog;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var foreignConnection = new BankConnection { UserId = _outsider, AccountId = _otherAccountId, ProviderId = "fixture" };
+            db.Add(foreignConnection);
+            await db.SaveChangesAsync();
+            var skipped = new BankSyncSkipLog([
+                new SkippedBankTransaction(DateTime.UtcNow.Date.AddDays(-1), -32m, "FIXTURE GROCER", _transactionId,
+                    BankSyncSkipLog.SameProviderId, 1m)
+            ]);
+            var ownSync = new BankSyncLog { BankConnectionId = _connectionId, Status = BankSyncStatus.Completed,
+                StartedAt = DateTime.UtcNow, TransactionsSkipped = 2, Details = skipped.Serialize() };
+            var foreign = new BankSyncLog { BankConnectionId = foreignConnection.Id, Status = BankSyncStatus.Completed,
+                StartedAt = DateTime.UtcNow, TransactionsSkipped = 1, Details = skipped.Serialize() };
+            db.AddRange(ownSync, foreign);
+            await db.SaveChangesAsync();
+            (ownLog, foreignLog) = (ownSync.Id, foreign.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "get_sync_job_status").ProtocolTool.OutputSchema!.Value;
+        var jobId = Success(await client.CallToolAsync("sync_all_bank_connections", Args())).GetProperty("jobId").GetString()!;
+        _jobs.Finish(jobId, successful: true,
+            new BankSyncConnectionResultDto(_connectionId, ownLog, true, 0, 2),
+            new BankSyncConnectionResultDto(999, foreignLog, true, 0, 1),
+            new BankSyncConnectionResultDto(1000, null, false, 0, 0));
+
+        var status = Success(await client.CallToolAsync("get_sync_job_status", Args(("jobId", jobId))));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, status, "get_sync_job_status", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        SchemaCheck.AllPropertiesRequired(schema, schema, "get_sync_job_status");
+
+        var connections = status.GetProperty("connections").EnumerateArray().ToArray();
+        Assert.Equal(3, connections.Length);
+        var own = connections[0];
+        Assert.Equal(ownLog, own.GetProperty("syncLogId").GetInt32());
+        var row = Assert.Single(own.GetProperty("skippedTransactions").EnumerateArray());
+        Assert.Equal(_transactionId, row.GetProperty("matchedTransactionId").GetInt32());
+        Assert.Equal(-32m, row.GetProperty("amount").GetDecimal());
+        Assert.Equal("sameProviderId", row.GetProperty("reason").GetString());
+        // Two were skipped but only one is listed.
+        Assert.False(own.GetProperty("skippedListComplete").GetBoolean());
+
+        // Another user's log is never read, even if its ID turns up in a job.
+        Assert.Empty(connections[1].GetProperty("skippedTransactions").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, connections[1].GetProperty("syncLogId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, connections[2].GetProperty("syncLogId").ValueKind);
+        Assert.False(connections[1].GetProperty("skippedListComplete").GetBoolean());
+        Assert.False(connections[2].GetProperty("succeeded").GetBoolean());
+        Assert.True(connections[2].GetProperty("skippedListComplete").GetBoolean());
     }
 
     [Fact]
@@ -1120,12 +1252,13 @@ public sealed class McpHttpTests : IAsyncLifetime
                 ? job.Status
                 : throw new ArgumentException("Missing isolated test job");
 
-        public void Finish(string jobId, bool successful)
+        public void Finish(string jobId, bool successful, params BankSyncConnectionResultDto[] connections)
         {
             var (owner, state) = _status[jobId];
             _status[jobId] = (owner, state with { Status = successful ? "succeeded" : "failed",
                 CompletedAt = DateTime.UtcNow, CompletedConnections = 1, FailedConnections = successful ? 0 : 1,
-                TransactionsImported = successful ? 2 : 0, ErrorMessage = successful ? null : UnexpectedDetails });
+                TransactionsImported = successful ? 2 : 0, ErrorMessage = successful ? null : UnexpectedDetails,
+                Connections = connections });
         }
     }
 }

@@ -78,7 +78,14 @@ public class BankConnectionRepository : IBankConnectionRepository
     /// <inheritdoc />
     public async Task UpdateAsync(BankConnection bankConnection, CancellationToken ct = default)
     {
-        _context.BankConnections.Update(bankConnection);
+        var entry = _context.BankConnections.Update(bankConnection);
+        // The provider balance snapshot is written only by UpdateProviderBalanceAsync. A connection
+        // loaded before a sync recorded a newer snapshot must not put the old one back.
+        entry.Property(bc => bc.ProviderBalance).IsModified = false;
+        entry.Property(bc => bc.ProviderAvailableBalance).IsModified = false;
+        entry.Property(bc => bc.ProviderBalanceCurrency).IsModified = false;
+        entry.Property(bc => bc.ProviderBalanceAsOf).IsModified = false;
+        entry.Property(bc => bc.ProviderBalanceFetchedAt).IsModified = false;
         await _context.SaveChangesAsync(ct);
     }
 
@@ -101,6 +108,20 @@ public class BankConnectionRepository : IBankConnectionRepository
                 .SetProperty(bc => bc.LastSyncAt, bc => lastSyncAt ?? bc.LastSyncAt)
                 .SetProperty(bc => bc.LastSyncError, lastSyncError)
                 .SetProperty(bc => bc.UpdatedAt, now), ct);
+    }
+
+    /// <inheritdoc />
+    public async Task UpdateProviderBalanceAsync(int id, string? externalAccountId, decimal balance, decimal? availableBalance,
+        string currency, DateTime? asOfUtc, DateTime fetchedAtUtc, CancellationToken ct = default)
+    {
+        await _context.BankConnections
+            .Where(bc => bc.Id == id && bc.ExternalAccountId == externalAccountId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(bc => bc.ProviderBalance, balance)
+                .SetProperty(bc => bc.ProviderAvailableBalance, availableBalance)
+                .SetProperty(bc => bc.ProviderBalanceCurrency, currency)
+                .SetProperty(bc => bc.ProviderBalanceAsOf, asOfUtc)
+                .SetProperty(bc => bc.ProviderBalanceFetchedAt, fetchedAtUtc), ct);
     }
 
     /// <inheritdoc />

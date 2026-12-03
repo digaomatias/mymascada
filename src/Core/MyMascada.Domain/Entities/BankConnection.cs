@@ -67,6 +67,34 @@ public class BankConnection : BaseEntity
     /// </summary>
     public DateTime? LastMigratedAt { get; set; }
 
+    /// <summary>
+    /// The account's current balance as the provider last reported it, recorded during a sync.
+    /// Read-only information: it never changes the account's stored balance or its transactions.
+    /// Null until a sync has fetched one.
+    /// </summary>
+    public decimal? ProviderBalance { get; set; }
+
+    /// <summary>
+    /// The available balance the provider last reported, when it reports one.
+    /// </summary>
+    public decimal? ProviderAvailableBalance { get; set; }
+
+    /// <summary>
+    /// ISO currency code of <see cref="ProviderBalance"/>.
+    /// </summary>
+    [MaxLength(3)]
+    public string? ProviderBalanceCurrency { get; set; }
+
+    /// <summary>
+    /// UTC time the provider says the balance was last updated.
+    /// </summary>
+    public DateTime? ProviderBalanceAsOf { get; set; }
+
+    /// <summary>
+    /// UTC time MyMascada fetched the balance.
+    /// </summary>
+    public DateTime? ProviderBalanceFetchedAt { get; set; }
+
     // Navigation properties
 
     /// <summary>

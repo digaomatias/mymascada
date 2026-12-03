@@ -614,6 +614,7 @@ public record AkahuAccount
     public string Type { get; init; } = string.Empty;  // CHECKING, SAVINGS, CREDITCARD
     public string Status { get; init; } = string.Empty;  // ACTIVE, INACTIVE
     public AkahuAccountBalance? Balance { get; init; }
+    public AkahuAccountRefreshed? Refreshed { get; init; }
     public AkahuConnection? Connection { get; init; }
     public string[] Attributes { get; init; } = Array.Empty<string>();
     [JsonPropertyName("_migrated")]
@@ -627,6 +628,17 @@ public record AkahuAccountBalance
     public decimal? Limit { get; init; }
     public string Currency { get; init; } = "NZD";
     public DateTime? UpdatedAt { get; init; }
+}
+
+/// <summary>
+/// When Akahu last refreshed each part of the account from the bank. Akahu serves cached data
+/// between refreshes, so these say how current the account's figures are.
+/// </summary>
+public record AkahuAccountRefreshed
+{
+    public DateTime? Balance { get; init; }
+    public DateTime? Meta { get; init; }
+    public DateTime? Transactions { get; init; }
 }
 
 public record AkahuConnection
