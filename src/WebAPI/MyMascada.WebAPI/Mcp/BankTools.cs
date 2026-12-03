@@ -78,7 +78,7 @@ public sealed class BankTools(McpToolContext context)
 
     [McpServerTool(Name = "get_sync_job_status", ReadOnly = true, Destructive = false,
         Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Poll an owned bank sync job. Queued and processing jobs are pending. Succeeded, completed_with_errors, and failed are terminal. Tracking can expire or disappear after a restart. connections lists each finished connection with the bank transactions it skipped as already present: the bank's date, amount and description, the existing transaction it matched (matchedTransactionId), reason sameProviderId (the existing row has the same bank transaction ID) or likelyDuplicate (same amount and date with a similar description), and confidence from 0 to 1. At most 100 skipped rows are listed per connection; skippedListComplete is false when some are left out.")]
+    [Description("Poll an owned bank sync job. Queued and processing jobs are pending. Succeeded, completed_with_errors, and failed are terminal. Tracking can expire or disappear after a restart. connections lists each finished connection, with its sync log ID (syncLogId, as in get_bank_connection's recent syncs; null if the sync failed before logging or you can no longer read the account) and the bank transactions it skipped as already present: the bank's date, amount and description, the existing transaction it matched (matchedTransactionId), reason sameProviderId (the existing row has the same bank transaction ID) or likelyDuplicate (duplicate detection matched amount, date and description within its tolerances at or above the skip threshold; dates can differ by a day or more and descriptions need not match, so check the matched transaction), and confidence from 0 to 1. At most 100 skipped rows are listed per connection; skippedListComplete is false when some are left out.")]
     public async Task<BankSyncProgress> GetSyncJobStatus(
         [Description("Job ID returned when the sync was queued.")] string jobId,
         CancellationToken cancellationToken)
@@ -118,7 +118,7 @@ public sealed class BankTools(McpToolContext context)
         var rows = skipped.Select(s => new BankSyncSkippedTransaction(
             s.Date, s.Amount, s.Description, s.MatchedTransactionId, s.Reason, s.Confidence)).ToArray();
         return new BankSyncConnectionOutcome(
-            result.ConnectionId, result.Succeeded, result.TransactionsImported, result.TransactionsSkipped,
+            result.ConnectionId, visible ? result.SyncLogId : null, result.Succeeded, result.TransactionsImported, result.TransactionsSkipped,
             rows, result.TransactionsSkipped == 0 || (visible && rows.Length == result.TransactionsSkipped));
     }
 
@@ -151,7 +151,7 @@ public sealed record BankSyncProgress(
     int TransactionsImported, int TransactionsSkipped, IReadOnlyList<BankSyncConnectionOutcome> Connections);
 
 public sealed record BankSyncConnectionOutcome(
-    int ConnectionId, bool Succeeded, int TransactionsImported, int TransactionsSkipped,
+    int ConnectionId, int? SyncLogId, bool Succeeded, int TransactionsImported, int TransactionsSkipped,
     IReadOnlyList<BankSyncSkippedTransaction> SkippedTransactions, bool SkippedListComplete);
 
 public sealed record BankSyncSkippedTransaction(

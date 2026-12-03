@@ -88,7 +88,12 @@ public class BankSyncLogRepository : IBankSyncLogRepository
 
         return await _context.BankSyncLogs
             .AsNoTracking()
-            .Where(log => syncLogIds.Contains(log.Id) && log.BankConnection.UserId == userId)
+            .Where(log => syncLogIds.Contains(log.Id) && log.BankConnection.UserId == userId &&
+                // The rows name transactions in the account's ledger, so the caller must still be
+                // able to read it: a Manager whose share was revoked keeps the connection, not the ledger.
+                (log.BankConnection.Account.UserId == userId ||
+                 _context.AccountShares.Any(s => s.AccountId == log.BankConnection.AccountId &&
+                     s.SharedWithUserId == userId && s.Status == AccountShareStatus.Accepted)))
             .ToDictionaryAsync(log => log.Id, log => log.Details, ct);
     }
 

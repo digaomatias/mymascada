@@ -36,7 +36,7 @@ public sealed class BankSyncVisibilityTests
     {
         _connection = new BankConnection
         {
-            Id = 7, UserId = _userId, AccountId = 42, ProviderId = "akahu", IsActive = true,
+            Id = 7, UserId = _userId, AccountId = 42, ProviderId = "akahu", IsActive = true, ExternalAccountId = "acc_1",
             Account = new Account { Id = 42, UserId = _userId, Name = "Everyday", Currency = "NZD", CurrentBalance = 100m }
         };
         _connections.GetCurrentByIdAsync(7, Arg.Any<CancellationToken>()).Returns(_connection);
@@ -150,14 +150,14 @@ public sealed class BankSyncVisibilityTests
         var result = await BuildService().SyncAccountAsync(7, BankSyncType.Manual);
 
         result.IsSuccess.Should().BeTrue();
-        await _connections.Received(1).UpdateProviderBalanceAsync(7, 987.65m, 900m, "NZD",
-            Arg.Is<DateTime>(d => d == DateTime.SpecifyKind(asOf, DateTimeKind.Utc) && d.Kind == DateTimeKind.Utc),
+        await _connections.Received(1).UpdateProviderBalanceAsync(7, "acc_1", 987.65m, 900m, "NZD",
+            Arg.Is<DateTime?>(d => d == DateTime.SpecifyKind(asOf, DateTimeKind.Utc) && d!.Value.Kind == DateTimeKind.Utc),
             Arg.Is<DateTime>(d => d.Kind == DateTimeKind.Utc), Arg.Any<CancellationToken>());
         Received.InOrder(() =>
         {
             _transactions.SaveChangesAsync(Arg.Any<CancellationToken>());
-            _connections.UpdateProviderBalanceAsync(Arg.Any<int>(), Arg.Any<decimal>(), Arg.Any<decimal?>(), Arg.Any<string>(),
-                Arg.Any<DateTime>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+            _connections.UpdateProviderBalanceAsync(Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<decimal>(), Arg.Any<decimal?>(), Arg.Any<string>(),
+                Arg.Any<DateTime?>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
         });
         _connection.Account.CurrentBalance.Should().Be(100m);
         await _connections.DidNotReceiveWithAnyArgs().UpdateAsync(default!, default);
@@ -170,12 +170,13 @@ public sealed class BankSyncVisibilityTests
             .Returns(BankTransactionFetchResult.Success(Array.Empty<BankTransactionDto>()));
         _provider.SupportsBalanceFetch.Returns(true);
         _provider.FetchBalanceAsync(Arg.Any<BankConnectionConfig>(), Arg.Any<CancellationToken>())
-            .Returns(BankBalanceResult.Success(10m, null, "NZD", DateTime.UtcNow));
+            .Returns(BankBalanceResult.Success(10m, null, "NZD", null));
 
         (await BuildService().SyncAccountAsync(7, BankSyncType.Manual)).IsSuccess.Should().BeTrue();
 
-        await _connections.Received(1).UpdateProviderBalanceAsync(7, 10m, null, "NZD",
-            Arg.Any<DateTime>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+        // The provider did not say when it refreshed the balance, so no as-of time is invented.
+        await _connections.Received(1).UpdateProviderBalanceAsync(7, "acc_1", 10m, null, "NZD",
+            null, Arg.Is<DateTime>(d => d.Kind == DateTimeKind.Utc), Arg.Any<CancellationToken>());
     }
 
     public static TheoryData<string> BalanceFailures => new() { "throws", "fails", "badCurrency", "saveThrows" };
@@ -194,7 +195,7 @@ public sealed class BankSyncVisibilityTests
             case "badCurrency": fetch.Returns(BankBalanceResult.Success(5m, null, "DOLLARS", DateTime.UtcNow)); break;
             default:
                 fetch.Returns(BankBalanceResult.Success(5m, null, "NZD", DateTime.UtcNow));
-                _connections.UpdateProviderBalanceAsync(default, default, default, default!, default, default, default)
+                _connections.UpdateProviderBalanceAsync(default, default, default, default, default!, default, default, default)
                     .ReturnsForAnyArgs(Task.FromException(new InvalidOperationException("db down")));
                 break;
         }
@@ -205,7 +206,131 @@ public sealed class BankSyncVisibilityTests
         result.TransactionsImported.Should().Be(1);
         _savedOutcomes.Should().ContainSingle(l => l.Status == BankSyncStatus.Completed);
         if (failure != "saveThrows")
-            await _connections.DidNotReceiveWithAnyArgs().UpdateProviderBalanceAsync(default, default, default, default!, default, default, default);
+            await _connections.DidNotReceiveWithAnyArgs().UpdateProviderBalanceAsync(default, default, default, default, default!, default, default, default);
+    }
+
+    [Fact]
+    public async Task ASlowBalanceFetchIsAbandonedSoTheSyncReleasesItsGate()
+    {
+        AnalysisReturns(Item("Coffee", -12.5m));
+        _provider.SupportsBalanceFetch.Returns(true);
+        _provider.FetchBalanceAsync(Arg.Any<BankConnectionConfig>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                return (BankBalanceResult?)BankBalanceResult.Success(1m, null, "NZD", null);
+            });
+        var sync = new BankSyncService(_providers, _connections, _syncLogs,
+            Substitute.For<ISettingsEncryptionService>(), _analysis, _transactions,
+            Substitute.For<IBankCategoryMappingService>(), _access, _unitOfWork, Options.Create(new AkahuOptions()),
+            Substitute.For<IApplicationLogger<BankSyncService>>()) { ProviderBalanceTimeout = TimeSpan.FromMilliseconds(50) };
+        // The outer token only bounds the test: without the fetch's own timeout the sync would hold
+        // the (process-wide) connection gate until it fired, and the elapsed check fails.
+        using var testLimit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var result = await sync.SyncAccountAsync(7, BankSyncType.Manual, testLimit.Token);
+        clock.Stop();
+
+        clock.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
+        result.IsSuccess.Should().BeTrue();
+        result.TransactionsImported.Should().Be(1);
+        await _connections.DidNotReceiveWithAnyArgs().UpdateProviderBalanceAsync(default, default, default, default, default!, default, default, default);
+    }
+
+    [Fact]
+    public async Task ASkipLogTheDatabaseRejectsIsDroppedRatherThanFailingTheCommittedImport()
+    {
+        AnalysisReturns(
+            Item("Coffee", -12.5m),
+            Item("Rent", -400m, Conflict(ConflictType.ExactDuplicate, 1m, 501)));
+        var attempts = new List<string?>();
+        _syncLogs.SaveOutcomeAsync(Arg.Any<BankSyncLog>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var log = call.Arg<BankSyncLog>();
+                attempts.Add(log.Details);
+                return log.Details != null ? Task.FromException(new InvalidOperationException("jsonb")) : Task.CompletedTask;
+            });
+
+        var result = await BuildService().SyncAccountAsync(7, BankSyncType.Manual);
+
+        result.IsSuccess.Should().BeTrue();
+        result.TransactionsImported.Should().Be(1);
+        result.TransactionsSkipped.Should().Be(1);
+        attempts.Should().HaveCount(2);
+        attempts[0].Should().NotBeNull();
+        attempts[1].Should().BeNull();
+    }
+
+    [Fact]
+    public void DescriptionsAreShortenedToTextPostgresJsonbAccepts()
+    {
+        BankSyncSkipLog.Shorten("Caf\0e\0").Should().Be("Cafe");
+        BankSyncSkipLog.Shorten("lone \uD800 high").Should().Be("lone \uFFFD high");
+        BankSyncSkipLog.Shorten("lone \uDC00 low").Should().Be("lone \uFFFD low");
+
+        // A surrogate pair that straddles the cut is left out whole, never split.
+        var straddling = new string('a', BankSyncSkipLog.MaxDescriptionLength - 1) + "\U0001F600" + "tail";
+        BankSyncSkipLog.Shorten(straddling).Should().Be(new string('a', BankSyncSkipLog.MaxDescriptionLength - 1));
+        var fitting = new string('a', BankSyncSkipLog.MaxDescriptionLength - 2) + "\U0001F600" + "tail";
+        BankSyncSkipLog.Shorten(fitting).Should().Be(new string('a', BankSyncSkipLog.MaxDescriptionLength - 2) + "\U0001F600");
+
+        BankSyncSkipLog.Shorten(null).Should().BeEmpty();
+        var serialized = new BankSyncSkipLog(new[]
+        {
+            new SkippedBankTransaction(DateTime.UtcNow, -1m, BankSyncSkipLog.Shorten("x\0y"), null, BankSyncSkipLog.LikelyDuplicate, 0.97m)
+        }).Serialize();
+        serialized.Should().NotContain("\\u0000");
+    }
+
+    [Theory]
+    [InlineData("{\"skipped\":[null]}")]
+    [InlineData("{\"skipped\":[{\"date\":\"2026-12-01T00:00:00Z\",\"amount\":1,\"matchedTransactionId\":null,\"reason\":\"likelyDuplicate\",\"confidence\":1}]}")]
+    [InlineData("{\"skipped\":[{\"date\":\"2026-12-01T00:00:00Z\",\"amount\":1,\"description\":\"x\",\"confidence\":1}]}")]
+    [InlineData("{\"other\":1}")]
+    [InlineData("[1,2]")]
+    [InlineData("not json")]
+    public void MalformedStoredSkipLogsAreTreatedAsAbsent(string details)
+    {
+        BankSyncSkipLog.TryParse(details).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ASingleConnectionJobThatThrowsStillReportsTheConnection()
+    {
+        var tracker = new InMemoryBankSyncJobTracker();
+        tracker.Register("job", _userId, "single", new[] { 7 });
+        var sync = Substitute.For<IBankSyncService>();
+        sync.SyncAccountAsync(7, BankSyncType.Manual, Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("boom"));
+        var jobs = new BankSyncJobService(Substitute.For<Hangfire.IBackgroundJobClient>(), sync,
+            Substitute.For<MediatR.IMediator>(), Substitute.For<IApplicationLogger<BankSyncJobService>>(), tracker);
+
+        await FluentActions.Awaiting(() => jobs.ProcessConnectionSyncJobAsync("job", 7, _userId))
+            .Should().ThrowAsync<InvalidOperationException>();
+
+        var status = tracker.GetStatus("job", _userId);
+        status.Status.Should().Be("failed");
+        status.Connections.Should().Equal(new BankSyncConnectionResultDto(7, null, false, 0, 0));
+    }
+
+    [Fact]
+    public async Task AJobThatThrowsAfterTheSyncReturnedReportsWhatTheSyncCommitted()
+    {
+        var tracker = new InMemoryBankSyncJobTracker();
+        tracker.Register("job", _userId, "single", new[] { 7 });
+        var sync = Substitute.For<IBankSyncService>();
+        sync.SyncAccountAsync(7, BankSyncType.Manual, Arg.Any<CancellationToken>())
+            .Returns(BankSyncResult.Success(7, 31, 3, 2, 1, DateTime.UtcNow, new List<int> { 90, 91 }));
+        var mediator = Substitute.For<MediatR.IMediator>();
+        mediator.Publish(Arg.Any<MyMascada.Application.Events.TransactionsCreatedEvent>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("bus"));
+        var jobs = new BankSyncJobService(Substitute.For<Hangfire.IBackgroundJobClient>(), sync,
+            mediator, Substitute.For<IApplicationLogger<BankSyncJobService>>(), tracker);
+
+        await FluentActions.Awaiting(() => jobs.ProcessConnectionSyncJobAsync("job", 7, _userId))
+            .Should().ThrowAsync<InvalidOperationException>();
+
+        tracker.GetStatus("job", _userId).Connections.Should().Equal(new BankSyncConnectionResultDto(7, 31, true, 2, 1));
     }
 
     [Fact]

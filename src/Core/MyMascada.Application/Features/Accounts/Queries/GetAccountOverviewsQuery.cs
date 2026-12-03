@@ -22,7 +22,7 @@ public sealed record AccountOverview(
 /// include pending transactions the feed has not delivered yet, so it may differ from the ledger.
 /// </summary>
 public sealed record BankReportedBalance(
-    decimal Balance, decimal? AvailableBalance, string Currency, DateTime AsOfUtc, DateTime FetchedAtUtc);
+    decimal Balance, decimal? AvailableBalance, string Currency, DateTime? AsOfUtc, DateTime FetchedAtUtc);
 
 public sealed record GetAccountOverviewsQuery(Guid UserId, int Skip, int Take, int? AccountId = null)
     : IRequest<IReadOnlyList<AccountOverview>>;

@@ -95,6 +95,12 @@ public class BankSyncService : IBankSyncService
 
     private const string NoWriteAccessError = "The connection owner no longer has write access to this account";
 
+    /// <summary>
+    /// How long the optional balance fetch may hold the connection's sync gate once the import has
+    /// committed.
+    /// </summary>
+    public TimeSpan ProviderBalanceTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
     /// <inheritdoc />
     public async Task<BankSyncResult> SyncAccountAsync(int bankConnectionId, BankSyncType syncType, CancellationToken ct = default)
     {
@@ -497,17 +503,21 @@ public class BankSyncService : IBankSyncService
 
     /// <summary>
     /// Stores the balance the provider reports for the account, for comparison with the ledger.
-    /// Best effort: a failed fetch keeps the previous figure (its timestamps show its age) and never
-    /// fails the sync, whose transactions are already committed.
+    /// Best effort: a failed or slow fetch keeps the previous figure (its timestamps show its age) and
+    /// never fails the sync, whose transactions are already committed. The write is tied to the
+    /// provider account the balance came from, so a migration to another account in the meantime
+    /// is not overwritten with the old account's figure.
     /// </summary>
     private async Task RecordProviderBalanceAsync(IBankProvider provider, BankConnectionConfig config, int connectionId, CancellationToken ct)
     {
         if (!provider.SupportsBalanceFetch)
             return;
 
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(ProviderBalanceTimeout);
         try
         {
-            var balance = await provider.FetchBalanceAsync(config, ct);
+            var balance = await provider.FetchBalanceAsync(config, timeout.Token);
             if (balance is not { IsSuccess: true })
             {
                 _logger.LogWarning("Could not fetch the provider balance for connection {ConnectionId}: {Error}",
@@ -523,9 +533,9 @@ public class BankSyncService : IBankSyncService
             }
 
             var fetchedAt = DateTime.UtcNow;
-            var asOf = balance.AsOf == default ? fetchedAt : DateTimeProvider.ToUtc(balance.AsOf);
+            DateTime? asOf = balance.AsOf is { } reported && reported != default ? DateTimeProvider.ToUtc(reported) : null;
             await _connectionRepository.UpdateProviderBalanceAsync(
-                connectionId, balance.CurrentBalance, balance.AvailableBalance, currency, asOf, fetchedAt, ct);
+                connectionId, config.ExternalAccountId, balance.CurrentBalance, balance.AvailableBalance, currency, asOf, fetchedAt, timeout.Token);
         }
         catch (Exception ex)
         {
@@ -693,7 +703,17 @@ public class BankSyncService : IBankSyncService
         syncLog.CompletedAt = DateTime.UtcNow;
         syncLog.TransactionsImported = imported;
         syncLog.TransactionsSkipped = skipped;
-        await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
+        try
+        {
+            await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
+        }
+        catch (Exception ex) when (syncLog.Details != null)
+        {
+            // The skip log is optional: never let it turn a committed import into a failed sync.
+            _logger.LogWarning(ex, "Could not save the skip log of sync log {SyncLogId}; saving the outcome without it", syncLog.Id);
+            syncLog.Details = null;
+            await _syncLogRepository.SaveOutcomeAsync(syncLog, ct);
+        }
 
         connection.LastSyncAt = DateTime.UtcNow;
         connection.LastSyncError = null;

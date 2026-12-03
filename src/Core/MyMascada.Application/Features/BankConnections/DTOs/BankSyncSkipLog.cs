@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace MyMascada.Application.Features.BankConnections.DTOs;
@@ -11,7 +12,8 @@ namespace MyMascada.Application.Features.BankConnections.DTOs;
 /// <param name="MatchedTransactionId">The existing transaction it matched, when the analysis named one.</param>
 /// <param name="Reason">
 /// <c>sameProviderId</c> when the existing transaction carries the same provider transaction ID,
-/// <c>likelyDuplicate</c> when it matched on amount, date and description.
+/// <c>likelyDuplicate</c> when duplicate detection matched it within its amount, date and
+/// description tolerances at <paramref name="Confidence"/> or above the skip threshold.
 /// </param>
 /// <param name="Confidence">The match confidence, from 0 to 1.</param>
 public sealed record SkippedBankTransaction(
@@ -41,7 +43,9 @@ public sealed record BankSyncSkipLog(IReadOnlyList<SkippedBankTransaction> Skipp
         try
         {
             var log = JsonSerializer.Deserialize<BankSyncSkipLog>(details, Json);
-            return log?.Skipped is null ? null : log;
+            if (log?.Skipped is null || log.Skipped.Any(s => s is null || s.Description is null || s.Reason is null))
+                return null;
+            return log;
         }
         catch (JsonException)
         {
@@ -49,8 +53,35 @@ public sealed record BankSyncSkipLog(IReadOnlyList<SkippedBankTransaction> Skipp
         }
     }
 
-    public static string Shorten(string description) =>
-        description.Length <= MaxDescriptionLength ? description : description[..MaxDescriptionLength];
+    /// <summary>
+    /// The description cut to <see cref="MaxDescriptionLength"/> characters, safe to store as
+    /// PostgreSQL jsonb: NUL characters (which jsonb rejects) are dropped, a surrogate pair is never
+    /// split, and a lone surrogate becomes U+FFFD.
+    /// </summary>
+    public static string Shorten(string? description)
+    {
+        if (string.IsNullOrEmpty(description))
+            return string.Empty;
+
+        var text = new StringBuilder(Math.Min(description.Length, MaxDescriptionLength));
+        for (var i = 0; i < description.Length; i++)
+        {
+            var c = description[i];
+            if (c == '\0')
+                continue;
+            if (char.IsHighSurrogate(c) && i + 1 < description.Length && char.IsLowSurrogate(description[i + 1]))
+            {
+                if (text.Length + 2 > MaxDescriptionLength)
+                    break;
+                text.Append(c).Append(description[++i]);
+                continue;
+            }
+            if (text.Length + 1 > MaxDescriptionLength)
+                break;
+            text.Append(char.IsSurrogate(c) ? '\uFFFD' : c);
+        }
+        return text.ToString();
+    }
 }
 
 /// <summary>The outcome of one connection within a sync job.</summary>

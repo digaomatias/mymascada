@@ -706,6 +706,26 @@ public sealed class McpHttpTests : IAsyncLifetime
         var listed = Success(await client.CallToolAsync("list_accounts", Args()));
         var row = listed.GetProperty("items").EnumerateArray().Single(a => a.GetProperty("id").GetInt32() == _accountId);
         Assert.Equal(1234.56m, row.GetProperty("bankReportedBalance").GetProperty("balance").GetDecimal());
+
+        // A provider that does not say when it refreshed the balance leaves asOfUtc and
+        // availableBalance null, and the result still matches the output schema.
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var connection = await db.BankConnections.SingleAsync(c => c.Id == _connectionId);
+            connection.ProviderBalanceAsOf = null;
+            connection.ProviderAvailableBalance = null;
+            await db.SaveChangesAsync();
+        }
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "get_account").ProtocolTool.OutputSchema!.Value;
+        var unknownAge = Success(await client.CallToolAsync("get_account", Args(("accountId", _accountId))));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, unknownAge, "get_account", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        var unknown = unknownAge.GetProperty("bankReportedBalance");
+        Assert.Equal(1234.56m, unknown.GetProperty("balance").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, unknown.GetProperty("asOfUtc").ValueKind);
+        Assert.Equal(JsonValueKind.Null, unknown.GetProperty("availableBalance").ValueKind);
     }
 
     [Fact]
@@ -749,6 +769,7 @@ public sealed class McpHttpTests : IAsyncLifetime
         var connections = status.GetProperty("connections").EnumerateArray().ToArray();
         Assert.Equal(3, connections.Length);
         var own = connections[0];
+        Assert.Equal(ownLog, own.GetProperty("syncLogId").GetInt32());
         var row = Assert.Single(own.GetProperty("skippedTransactions").EnumerateArray());
         Assert.Equal(_transactionId, row.GetProperty("matchedTransactionId").GetInt32());
         Assert.Equal(-32m, row.GetProperty("amount").GetDecimal());
@@ -758,6 +779,8 @@ public sealed class McpHttpTests : IAsyncLifetime
 
         // Another user's log is never read, even if its ID turns up in a job.
         Assert.Empty(connections[1].GetProperty("skippedTransactions").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, connections[1].GetProperty("syncLogId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, connections[2].GetProperty("syncLogId").ValueKind);
         Assert.False(connections[1].GetProperty("skippedListComplete").GetBoolean());
         Assert.False(connections[2].GetProperty("succeeded").GetBoolean());
         Assert.True(connections[2].GetProperty("skippedListComplete").GetBoolean());

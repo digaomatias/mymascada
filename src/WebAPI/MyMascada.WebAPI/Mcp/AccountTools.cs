@@ -21,7 +21,7 @@ public sealed class AccountTools(McpToolContext context)
 
     [McpServerTool(Name = "get_account", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("Get one accessible account, its ledger balance, currency, sharing role and, for the bank connection's owner, bank sync freshness and bankReportedBalance: the balance the bank last reported during a sync, with when the bank updated it (asOfUtc) and when MyMascada fetched it (fetchedAtUtc). It can include pending transactions not yet synced, so a gap with the ledger balance is not by itself an error; for credit cards the bank's sign convention may differ from the ledger's. Null if no sync has fetched one.")]
+    [Description("Get one accessible account, its ledger balance, currency, sharing role and, for the bank connection's owner, bank sync freshness and bankReportedBalance: the balance the bank last reported during a sync, with when the bank last refreshed it (asOfUtc, null when the provider did not say) and when MyMascada fetched it (fetchedAtUtc). It can include pending transactions not yet synced, so a gap with the ledger balance is not by itself an error; for credit cards the bank's sign convention may differ from the ledger's. Null if no sync has fetched one.")]
     public async Task<AccountOverview> GetAsync(int accountId, CancellationToken cancellationToken)
     {
         McpValidation.PositiveId(accountId);

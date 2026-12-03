@@ -55,7 +55,7 @@ public interface IBankSyncLogRepository
 
     /// <summary>
     /// The stored details of the given sync logs, keyed by log ID, for logs of connections the
-    /// user owns. Logs of other users' connections are left out.
+    /// user owns on accounts the user can still read. Other logs are left out.
     /// </summary>
     Task<IReadOnlyDictionary<int, string?>> GetDetailsForOwnerAsync(Guid userId, IReadOnlyCollection<int> syncLogIds, CancellationToken ct = default);
 

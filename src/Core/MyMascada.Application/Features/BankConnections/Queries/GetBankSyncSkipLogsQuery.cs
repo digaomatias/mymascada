@@ -5,9 +5,10 @@ using MyMascada.Application.Features.BankConnections.DTOs;
 namespace MyMascada.Application.Features.BankConnections.Queries;
 
 /// <summary>
-/// The skip logs of the given sync logs, keyed by log ID, for connections the user owns. A log
+/// The skip logs of the given sync logs, keyed by log ID, for connections the user owns on accounts
+/// the user can still read. A log
 /// with no recorded skip log (none skipped, a failed sync, or written before skip logs existed)
-/// maps to null; logs of other users' connections are left out.
+/// maps to null; other logs are left out.
 /// </summary>
 public sealed record GetBankSyncSkipLogsQuery(Guid UserId, IReadOnlyCollection<int> SyncLogIds)
     : IRequest<IReadOnlyDictionary<int, BankSyncSkipLog?>>;

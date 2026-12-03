@@ -87,10 +87,12 @@ public class BankSyncJobService : IBankSyncJobService
     {
         _tracker.MarkRunning(trackingId);
         var shutdown = ShutdownToken(performContext);
+        BankSyncResult? result = null;
+        var recorded = false;
 
         try
         {
-            var result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
+            result = await _bankSyncService.SyncAccountAsync(connectionId, BankSyncType.Manual, shutdown);
 
             // Publish committed imports first: a rerun would see them as duplicates and never
             // publish them, so their categorization would be skipped.
@@ -106,10 +108,20 @@ public class BankSyncJobService : IBankSyncJobService
                 shutdown.ThrowIfCancellationRequested();
 
             _tracker.RecordConnectionResult(trackingId, result);
+            recorded = true;
             _tracker.MarkCompleted(trackingId, result.IsSuccess ? BankSyncJobTerminalStatus.Succeeded : BankSyncJobTerminalStatus.Failed);
         }
         catch (Exception ex)
         {
+            // Report the connection's outcome: what the sync returned if it got that far (its
+            // imports are committed), otherwise a failure. A shutdown leaves that to Hangfire's rerun.
+            if (!recorded && !shutdown.IsCancellationRequested)
+            {
+                if (result != null)
+                    _tracker.RecordConnectionResult(trackingId, result);
+                else
+                    _tracker.RecordUnhandledConnectionFailure(trackingId, connectionId, "The sync failed for this connection.");
+            }
             _tracker.MarkFailed(trackingId, "The sync failed. Please try again.");
             _logger.LogError(ex, "Background bank sync job {TrackingId} failed for connection {ConnectionId}", trackingId, connectionId);
             throw;
