@@ -77,5 +77,18 @@ public class TransactionImportRepository(ApplicationDbContext context) : ITransa
         await context.RecurringOccurrences.AnyAsync(o => o.TransactionId != null && transactionIds.Contains(o.TransactionId.Value), cancellationToken) ||
         await context.RecurringTransactionOccurrences.AnyAsync(o => o.TransactionId != null && transactionIds.Contains(o.TransactionId.Value), cancellationToken);
 
+    public async Task<IReadOnlyList<CommittedImportRecord>> ListCommittedAsync(
+        Guid userId, int? accountId, int skip, int take, CancellationToken cancellationToken) =>
+        await context.TransactionImports.AsNoTracking()
+            .Where(i => i.UserId == userId && i.CommittedAt != null && (accountId == null || i.AccountId == accountId))
+            .Join(context.Accounts.Where(a => a.UserId == userId && !a.IsDeleted), i => i.AccountId, a => a.Id,
+                (i, a) => new { Import = i, AccountName = a.Name })
+            .OrderByDescending(x => x.Import.CommittedAt).ThenBy(x => x.Import.Id)
+            .Skip(skip)
+            .Take(take)
+            .Select(x => new CommittedImportRecord(x.Import.Id, x.Import.AccountId, x.AccountName, x.Import.Currency,
+                x.Import.CommittedAt!.Value, x.Import.UndoneAt, x.Import.RowsJson, x.Import.CommittedRowsJson!))
+            .ToListAsync(cancellationToken);
+
     public Task SaveChangesAsync(CancellationToken cancellationToken) => context.SaveChangesAsync(cancellationToken);
 }

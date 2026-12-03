@@ -75,7 +75,21 @@ public class BankSyncLogRepository : IBankSyncLogRepository
                 .SetProperty(log => log.TransactionsImported, syncLog.TransactionsImported)
                 .SetProperty(log => log.TransactionsSkipped, syncLog.TransactionsSkipped)
                 .SetProperty(log => log.ErrorMessage, syncLog.ErrorMessage)
+                .SetProperty(log => log.Details, syncLog.Details)
                 .SetProperty(log => log.UpdatedAt, now), ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<int, string?>> GetDetailsForOwnerAsync(
+        Guid userId, IReadOnlyCollection<int> syncLogIds, CancellationToken ct = default)
+    {
+        if (syncLogIds.Count == 0)
+            return new Dictionary<int, string?>();
+
+        return await _context.BankSyncLogs
+            .AsNoTracking()
+            .Where(log => syncLogIds.Contains(log.Id) && log.BankConnection.UserId == userId)
+            .ToDictionaryAsync(log => log.Id, log => log.Details, ct);
     }
 
     /// <inheritdoc />

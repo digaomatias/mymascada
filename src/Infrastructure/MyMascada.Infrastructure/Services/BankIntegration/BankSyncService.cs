@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Features.BankConnections.DTOs;
 using MyMascada.Application.Features.ImportReview.DTOs;
+using MyMascada.Domain.Common;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
 using MyMascada.Infrastructure.Services.BankIntegration.Providers;
@@ -213,6 +214,7 @@ public class BankSyncService : IBankSyncService
             if (fetchResult.Transactions.Count == 0)
             {
                 _logger.LogInformation("No transactions to process for connection {ConnectionId}", bankConnectionId);
+                await RecordProviderBalanceAsync(provider, config, connection.Id, ct);
                 return await CompleteSyncSuccessAsync(syncLog, connection, 0, 0);
             }
 
@@ -304,6 +306,7 @@ public class BankSyncService : IBankSyncService
             var skipped = 0;
             var createdTransactions = new List<Transaction>();
             var mappingIdsToRecord = new List<int>();
+            var skippedDetails = new List<SkippedBankTransaction>();
 
             var writeAccessLost = false;
 
@@ -326,11 +329,14 @@ public class BankSyncService : IBankSyncService
                         foreach (var item in analysisResult.ReviewItems)
                         {
                             // Check for exact duplicates (same external reference ID) or other high-confidence duplicates
-                            var hasExactDuplicate = item.Conflicts.Any(c =>
-                                c.Type == ConflictType.ExactDuplicate ||
-                                (c.Type == ConflictType.PotentialDuplicate && c.ConfidenceScore >= duplicateSkipConfidence));
+                            var skipReason = item.Conflicts
+                                .Where(c => c.Type == ConflictType.ExactDuplicate ||
+                                            (c.Type == ConflictType.PotentialDuplicate && c.ConfidenceScore >= duplicateSkipConfidence))
+                                .OrderBy(c => c.Type == ConflictType.ExactDuplicate ? 0 : 1)
+                                .ThenByDescending(c => c.ConfidenceScore)
+                                .FirstOrDefault();
 
-                            if (hasExactDuplicate)
+                            if (skipReason != null)
                             {
                                 _logger.LogDebug(
                                     "Skipping duplicate transaction: {Description} ({Amount:C}) - ExternalId: {ExternalId}",
@@ -338,6 +344,18 @@ public class BankSyncService : IBankSyncService
                                     item.ImportCandidate.Amount,
                                     item.ImportCandidate.ExternalReferenceId ?? "(none)");
                                 skipped++;
+                                if (skippedDetails.Count < BankSyncSkipLog.MaxEntries)
+                                {
+                                    skippedDetails.Add(new SkippedBankTransaction(
+                                        item.ImportCandidate.Date,
+                                        item.ImportCandidate.Amount,
+                                        BankSyncSkipLog.Shorten(item.ImportCandidate.Description),
+                                        skipReason.ConflictingTransaction?.Id,
+                                        skipReason.Type == ConflictType.ExactDuplicate
+                                            ? BankSyncSkipLog.SameProviderId
+                                            : BankSyncSkipLog.LikelyDuplicate,
+                                        skipReason.ConfidenceScore));
+                                }
                                 continue;
                             }
 
@@ -410,6 +428,11 @@ public class BankSyncService : IBankSyncService
                 "Bank sync completed for connection {ConnectionId}: {Imported} imported, {Skipped} skipped (duplicates)",
                 bankConnectionId, imported, skipped);
 
+            if (skipped > 0)
+                syncLog.Details = new BankSyncSkipLog(skippedDetails).Serialize();
+
+            await RecordProviderBalanceAsync(provider, config, connection.Id, ct);
+
             return await CompleteSyncSuccessAsync(syncLog, connection, imported, skipped, importedTransactionIds);
         }
         catch (Exception ex)
@@ -470,6 +493,44 @@ public class BankSyncService : IBankSyncService
             userId, successful, failed, totalImported, totalSkipped);
 
         return results;
+    }
+
+    /// <summary>
+    /// Stores the balance the provider reports for the account, for comparison with the ledger.
+    /// Best effort: a failed fetch keeps the previous figure (its timestamps show its age) and never
+    /// fails the sync, whose transactions are already committed.
+    /// </summary>
+    private async Task RecordProviderBalanceAsync(IBankProvider provider, BankConnectionConfig config, int connectionId, CancellationToken ct)
+    {
+        if (!provider.SupportsBalanceFetch)
+            return;
+
+        try
+        {
+            var balance = await provider.FetchBalanceAsync(config, ct);
+            if (balance is not { IsSuccess: true })
+            {
+                _logger.LogWarning("Could not fetch the provider balance for connection {ConnectionId}: {Error}",
+                    connectionId, balance?.ErrorMessage ?? "not supported");
+                return;
+            }
+
+            var currency = balance.Currency?.Trim().ToUpperInvariant();
+            if (currency is not { Length: 3 } || !currency.All(char.IsAsciiLetterUpper))
+            {
+                _logger.LogWarning("Ignoring the provider balance for connection {ConnectionId}: unexpected currency code", connectionId);
+                return;
+            }
+
+            var fetchedAt = DateTime.UtcNow;
+            var asOf = balance.AsOf == default ? fetchedAt : DateTimeProvider.ToUtc(balance.AsOf);
+            await _connectionRepository.UpdateProviderBalanceAsync(
+                connectionId, balance.CurrentBalance, balance.AvailableBalance, currency, asOf, fetchedAt, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to record the provider balance for connection {ConnectionId}", connectionId);
+        }
     }
 
     /// <summary>

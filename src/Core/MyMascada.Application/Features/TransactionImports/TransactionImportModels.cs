@@ -46,6 +46,16 @@ public sealed record TransactionImportReceipt(
     Guid BatchId, int AccountId, IReadOnlyList<ImportedRow> Transactions, decimal LedgerChange,
     decimal LedgerBalance, bool AlreadyCommitted);
 
+/// <summary>A committed import batch as stored, before its rows are summarised.</summary>
+public sealed record CommittedImportRecord(
+    Guid BatchId, int AccountId, string AccountName, string Currency, DateTime CommittedAt, DateTime? UndoneAt,
+    string RowsJson, string CommittedRowsJson);
+
+/// <summary>A committed import batch: what it added to the ledger and whether it was undone.</summary>
+public sealed record TransactionImportSummary(
+    Guid BatchId, int AccountId, string AccountName, string Currency, DateTime CommittedAt, DateTime? UndoneAt,
+    int TransactionCount, decimal Total, DateOnly FirstDate, DateOnly LastDate);
+
 public sealed record TransactionImportUndoReceipt(
     Guid BatchId, int AccountId, int RemovedCount, decimal LedgerChange, decimal LedgerBalance, bool AlreadyUndone);
 

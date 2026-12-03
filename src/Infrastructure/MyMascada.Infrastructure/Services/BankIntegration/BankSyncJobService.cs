@@ -225,7 +225,8 @@ public sealed class InMemoryBankSyncJobTracker
                 FailedConnections = state.FailedConnections,
                 TransactionsImported = state.TransactionsImported,
                 TransactionsSkipped = state.TransactionsSkipped,
-                ErrorMessage = state.ErrorMessage
+                ErrorMessage = state.ErrorMessage,
+                Connections = state.ConnectionResults.ToArray()
             };
         }
     }
@@ -253,6 +254,9 @@ public sealed class InMemoryBankSyncJobTracker
             state.TransactionsImported += result.TransactionsImported;
             state.TransactionsSkipped += result.TransactionsSkipped;
             state.LastUpdatedAt = DateTime.UtcNow;
+            state.ConnectionResults.Add(new BankSyncConnectionResultDto(
+                result.BankConnectionId, result.SyncLogId > 0 ? result.SyncLogId : null, result.IsSuccess,
+                result.TransactionsImported, result.TransactionsSkipped));
 
             if (!result.IsSuccess)
             {
@@ -275,6 +279,7 @@ public sealed class InMemoryBankSyncJobTracker
             state.CompletedConnections++;
             state.FailedConnections++;
             state.LastUpdatedAt = DateTime.UtcNow;
+            state.ConnectionResults.Add(new BankSyncConnectionResultDto(connectionId, null, false, 0, 0));
             state.ErrorMessage = AppendError(
                 state.ErrorMessage,
                 $"Connection {connectionId}: {errorMessage}");
@@ -350,6 +355,7 @@ internal sealed class BankSyncJobState
     public int TransactionsImported { get; set; }
     public int TransactionsSkipped { get; set; }
     public string? ErrorMessage { get; set; }
+    public List<BankSyncConnectionResultDto> ConnectionResults { get; } = new();
 }
 
 public enum BankSyncJobTerminalStatus

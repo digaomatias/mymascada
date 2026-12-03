@@ -74,6 +74,13 @@ public interface IBankConnectionRepository
     Task UpdateSyncStatusAsync(int id, DateTime? lastSyncAt, string? lastSyncError, CancellationToken ct = default);
 
     /// <summary>
+    /// Records the balance the provider reported for the connection's account. Writes only the
+    /// provider balance columns; the account's stored balance is never touched.
+    /// </summary>
+    Task UpdateProviderBalanceAsync(int id, decimal balance, decimal? availableBalance, string currency,
+        DateTime asOfUtc, DateTime fetchedAtUtc, CancellationToken ct = default);
+
+    /// <summary>
     /// Gets every connection linked to an external account. Several users can link the same
     /// provider account, each to their own MyMascada account.
     /// </summary>

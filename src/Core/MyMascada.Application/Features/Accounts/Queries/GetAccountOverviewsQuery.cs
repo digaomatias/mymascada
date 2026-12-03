@@ -14,7 +14,15 @@ public sealed record AccountOverview(
     bool IsOwner,
     AccountShareRole? ShareRole,
     decimal LedgerBalance,
-    DateTime? LastSuccessfulBankSyncUtc);
+    DateTime? LastSuccessfulBankSyncUtc,
+    BankReportedBalance? BankReportedBalance);
+
+/// <summary>
+/// The balance the bank provider last reported for the account, recorded during a sync. It can
+/// include pending transactions the feed has not delivered yet, so it may differ from the ledger.
+/// </summary>
+public sealed record BankReportedBalance(
+    decimal Balance, decimal? AvailableBalance, string Currency, DateTime AsOfUtc, DateTime FetchedAtUtc);
 
 public sealed record GetAccountOverviewsQuery(Guid UserId, int Skip, int Take, int? AccountId = null)
     : IRequest<IReadOnlyList<AccountOverview>>;

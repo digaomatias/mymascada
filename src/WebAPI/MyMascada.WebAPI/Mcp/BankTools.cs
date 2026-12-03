@@ -78,7 +78,7 @@ public sealed class BankTools(McpToolContext context)
 
     [McpServerTool(Name = "get_sync_job_status", ReadOnly = true, Destructive = false,
         Idempotent = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Poll an owned bank sync job. Queued and processing jobs are pending. Succeeded, completed_with_errors, and failed are terminal. Tracking can expire or disappear after a restart.")]
+    [Description("Poll an owned bank sync job. Queued and processing jobs are pending. Succeeded, completed_with_errors, and failed are terminal. Tracking can expire or disappear after a restart. connections lists each finished connection with the bank transactions it skipped as already present: the bank's date, amount and description, the existing transaction it matched (matchedTransactionId), reason sameProviderId (the existing row has the same bank transaction ID) or likelyDuplicate (same amount and date with a similar description), and confidence from 0 to 1. At most 100 skipped rows are listed per connection; skippedListComplete is false when some are left out.")]
     public async Task<BankSyncProgress> GetSyncJobStatus(
         [Description("Job ID returned when the sync was queued.")] string jobId,
         CancellationToken cancellationToken)
@@ -96,10 +96,30 @@ public sealed class BankTools(McpToolContext context)
             throw new KeyNotFoundException();
         }
 
+        var logIds = job.Connections.Where(c => c.SyncLogId is not null).Select(c => c.SyncLogId!.Value).Distinct().ToArray();
+        var skipLogs = logIds.Length == 0
+            ? new Dictionary<int, BankSyncSkipLog?>()
+            : await context.Sender.Send(new GetBankSyncSkipLogsQuery(context.UserId, logIds), cancellationToken);
+
         return new BankSyncProgress(
             job.JobId, job.Scope, job.Status, job.StartedAt, job.CompletedAt,
             job.TotalConnections, job.CompletedConnections, job.FailedConnections,
-            job.TransactionsImported, job.TransactionsSkipped);
+            job.TransactionsImported, job.TransactionsSkipped,
+            job.Connections.Select(c => MapOutcome(c, skipLogs)).ToArray());
+    }
+
+    private static BankSyncConnectionOutcome MapOutcome(
+        BankSyncConnectionResultDto result, IReadOnlyDictionary<int, BankSyncSkipLog?> skipLogs)
+    {
+        // A log missing from the lookup belongs to a connection the caller no longer owns, so its
+        // skipped rows stay hidden. A failed sync skipped nothing.
+        var visible = result.SyncLogId is { } id && skipLogs.ContainsKey(id);
+        var skipped = visible ? skipLogs[result.SyncLogId!.Value]?.Skipped ?? [] : [];
+        var rows = skipped.Select(s => new BankSyncSkippedTransaction(
+            s.Date, s.Amount, s.Description, s.MatchedTransactionId, s.Reason, s.Confidence)).ToArray();
+        return new BankSyncConnectionOutcome(
+            result.ConnectionId, result.Succeeded, result.TransactionsImported, result.TransactionsSkipped,
+            rows, result.TransactionsSkipped == 0 || (visible && rows.Length == result.TransactionsSkipped));
     }
 
     private static BankConnectionSummary MapConnection(BankConnectionDto connection) => new(
@@ -128,4 +148,11 @@ public sealed record QueuedBankSync(
 public sealed record BankSyncProgress(
     string JobId, string Scope, string Status, DateTime StartedAt, DateTime? CompletedAt,
     int TotalConnections, int CompletedConnections, int FailedConnections,
-    int TransactionsImported, int TransactionsSkipped);
+    int TransactionsImported, int TransactionsSkipped, IReadOnlyList<BankSyncConnectionOutcome> Connections);
+
+public sealed record BankSyncConnectionOutcome(
+    int ConnectionId, bool Succeeded, int TransactionsImported, int TransactionsSkipped,
+    IReadOnlyList<BankSyncSkippedTransaction> SkippedTransactions, bool SkippedListComplete);
+
+public sealed record BankSyncSkippedTransaction(
+    DateTime Date, decimal Amount, string Description, int? MatchedTransactionId, string Reason, decimal Confidence);

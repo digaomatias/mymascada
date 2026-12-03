@@ -43,5 +43,11 @@ public interface ITransactionImportRepository
     /// </summary>
     Task<bool> AnyLinkedAsync(IReadOnlyCollection<int> transactionIds, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The user's committed batches on accounts they still own, newest first, optionally for one account.
+    /// </summary>
+    Task<IReadOnlyList<CommittedImportRecord>> ListCommittedAsync(
+        Guid userId, int? accountId, int skip, int take, CancellationToken cancellationToken);
+
     Task SaveChangesAsync(CancellationToken cancellationToken);
 }

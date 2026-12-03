@@ -104,6 +104,20 @@ public class BankConnectionRepository : IBankConnectionRepository
     }
 
     /// <inheritdoc />
+    public async Task UpdateProviderBalanceAsync(int id, decimal balance, decimal? availableBalance, string currency,
+        DateTime asOfUtc, DateTime fetchedAtUtc, CancellationToken ct = default)
+    {
+        await _context.BankConnections
+            .Where(bc => bc.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(bc => bc.ProviderBalance, balance)
+                .SetProperty(bc => bc.ProviderAvailableBalance, availableBalance)
+                .SetProperty(bc => bc.ProviderBalanceCurrency, currency)
+                .SetProperty(bc => bc.ProviderBalanceAsOf, asOfUtc)
+                .SetProperty(bc => bc.ProviderBalanceFetchedAt, fetchedAtUtc), ct);
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<BankConnection>> GetAllByExternalAccountIdAsync(
         string externalAccountId, string providerId, CancellationToken ct = default)
     {
