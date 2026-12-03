@@ -123,6 +123,11 @@ public class Transaction : BaseEntity
     public int? RelatedTransactionId { get; set; }
 
     /// <summary>
+    /// The <see cref="TransactionImport"/> batch that created this transaction, if any.
+    /// </summary>
+    public Guid? ImportBatchId { get; set; }
+
+    /// <summary>
     /// Type of transaction (Income, Expense, TransferComponent)
     /// </summary>
     public TransactionType Type { get; set; } = TransactionType.Expense;

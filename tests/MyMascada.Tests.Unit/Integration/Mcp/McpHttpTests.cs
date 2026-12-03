@@ -87,6 +87,7 @@ public sealed class McpHttpTests : IAsyncLifetime
         services.AddScoped<ITransactionQueryService, TransactionQueryService>();
         services.AddScoped<ITransactionRepository, TransactionRepository>();
         services.AddScoped<ITransferRepository, TransferRepository>();
+        services.AddScoped<ITransactionImportRepository, TransactionImportRepository>();
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<ICategorizationRuleRepository, CategorizationRuleRepository>();
         services.AddScoped<ICategorizationHistoryRepository, CategorizationHistoryRepository>();
@@ -180,6 +181,10 @@ public sealed class McpHttpTests : IAsyncLifetime
             ("list_bank_connections", Args()),
             ("get_bank_connection", Args(("connectionId", _connectionId)))
         ];
+        // The import tools' results list every property as required (nullable ones typed "T or null").
+        foreach (var name in new[] { "preview_transaction_import", "commit_transaction_import", "undo_transaction_import" })
+            SchemaCheck.AllPropertiesRequired(schemas[name]!.Value, schemas[name]!.Value, name);
+
         foreach (var (tool, args) in calls)
         {
             var result = Success(await client.CallToolAsync(tool, args));
@@ -495,6 +500,230 @@ public sealed class McpHttpTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ImportsOnlyApprovedRowsOnceAndUndoesTheBatch()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var managerHttp = CreateHttp(_manager);
+        await using var manager = await ConnectAsync(managerHttp);
+        var schemas = (await client.ListToolsAsync()).ToDictionary(t => t.Name, t => t.ProtocolTool.OutputSchema!.Value);
+        void MatchesSchema(string tool, JsonElement result)
+        {
+            var errors = new List<string>();
+            SchemaCheck.Validate(schemas[tool], schemas[tool], result, tool, errors);
+            Assert.True(errors.Count == 0, string.Join("\n", errors));
+        }
+        async Task<decimal> Ledger() => Success(await client.CallToolAsync("get_account",
+            Args(("accountId", _accountId)))).GetProperty("ledgerBalance").GetDecimal();
+        decimal storedBase;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            // The fixture's bank connection would cover recent dates; this test is about accounts without one.
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            storedBase = (await db.Accounts.FindAsync(_accountId))!.CurrentBalance;
+            (await db.BankConnections.FindAsync(_connectionId))!.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+        var before = await Ledger();
+
+        // The fixture has "Fixture grocer" -32 yesterday and "Fixture grocer second" -44 two days ago.
+        var yesterday = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-1)).ToString("yyyy-MM-dd");
+        var rows = new object[]
+        {
+            new { date = yesterday, amount = -32m, description = "FIXTURE GROCER 4021" },  // duplicate
+            new { date = yesterday, amount = -32m, description = "Fixture grocer" },       // a second one: new
+            new { date = yesterday, amount = -44m, description = "Parking" },              // possible duplicate
+            new { date = yesterday, amount = 250m, description = "Refund", reference = "R-1" } // new
+        };
+        Dictionary<string, object?> PreviewArgs(object[] r) => Args(("accountId", _accountId), ("currency", "nzd"), ("rows", r));
+
+        Error(await client.CallToolAsync("preview_transaction_import", Args(("accountId", _accountId), ("currency", "USD"),
+            ("rows", rows))), "importCurrency");
+        Error(await client.CallToolAsync("preview_transaction_import", PreviewArgs(
+            [new { date = yesterday, amount = -1.234m, description = "Bad" }])), "importRows");
+        Error(await client.CallToolAsync("preview_transaction_import", PreviewArgs(
+            [new { date = yesterday, amount = -1m, description = "Nul\u0000byte" }])), "importRows");
+        Error(await manager.CallToolAsync("preview_transaction_import", PreviewArgs(rows)), "notFound");
+
+        var preview = Success(await client.CallToolAsync("preview_transaction_import", PreviewArgs(rows)));
+        MatchesSchema("preview_transaction_import", preview);
+        var verdicts = preview.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("status").GetString()).ToArray();
+        Assert.Equal(new[] { "Duplicate", "New", "PossibleDuplicate", "New" }, verdicts);
+        Assert.Equal(_transactionId, preview.GetProperty("rows")[0].GetProperty("match").GetProperty("transactionId").GetInt32());
+        Assert.Equal(218m, preview.GetProperty("newRowsTotal").GetDecimal());
+        Assert.Equal(before, preview.GetProperty("ledgerBalance").GetDecimal());
+        Assert.Equal(before, await Ledger());
+        var previewId = preview.GetProperty("previewId").GetGuid();
+
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", previewId), ("rowIndexes", new[] { 4 }))),
+            "importSelection");
+        Error(await manager.CallToolAsync("commit_transaction_import", Args(("previewId", previewId), ("rowIndexes", new[] { 1 }))),
+            "notFound");
+        var committed = Success(await client.CallToolAsync("commit_transaction_import",
+            Args(("previewId", previewId), ("rowIndexes", new[] { 3, 1 }))));
+        MatchesSchema("commit_transaction_import", committed);
+        Assert.False(committed.GetProperty("alreadyCommitted").GetBoolean());
+        Assert.Equal(218m, committed.GetProperty("ledgerChange").GetDecimal());
+        Assert.Equal(before + 218m, await Ledger());
+        var ids = committed.GetProperty("transactions").EnumerateArray().Select(t => t.GetProperty("transactionId").GetInt32()).ToArray();
+        var batchId = committed.GetProperty("batchId").GetGuid();
+
+        // Repeating the commit returns the same batch; a different selection is refused.
+        var again = Success(await client.CallToolAsync("commit_transaction_import",
+            Args(("previewId", previewId), ("rowIndexes", new[] { 1, 3 }))));
+        Assert.True(again.GetProperty("alreadyCommitted").GetBoolean());
+        Assert.Equal(ids, again.GetProperty("transactions").EnumerateArray().Select(t => t.GetProperty("transactionId").GetInt32()));
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", previewId), ("rowIndexes", new[] { 1 }))),
+            "importCommitted");
+        Assert.Equal(before + 218m, await Ledger());
+
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var created = await db.Transactions.Where(t => ids.Contains(t.Id)).ToListAsync();
+            Assert.Equal(2, created.Count);
+            Assert.All(created, t =>
+            {
+                Assert.False(t.IsReviewed);
+                Assert.Equal(TransactionSource.Import, t.Source);
+                Assert.Equal(batchId, t.ImportBatchId);
+            });
+            Assert.Equal("R-1", created.Single(t => t.Amount == 250m).ReferenceNumber);
+            Assert.Equal(storedBase, (await db.Accounts.FindAsync(_accountId))!.CurrentBalance);
+        }
+
+        // A preview whose account, currency or matched transaction changed, or that expired, commits nothing.
+        Guid NewPreview(JsonElement result) => result.GetProperty("previewId").GetGuid();
+        var expired = NewPreview(Success(await client.CallToolAsync("preview_transaction_import",
+            PreviewArgs([new { date = yesterday, amount = -8m, description = "Expired" }]))));
+        var movedMatch = NewPreview(Success(await client.CallToolAsync("preview_transaction_import",
+            PreviewArgs([new { date = yesterday, amount = -32m, description = "Fixture grocer" }]))));
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await db.TransactionImports.FindAsync(expired))!.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            // Same matched ID and verdict, but the transaction the user saw now reads differently.
+            (await db.Transactions.FindAsync(_transactionId))!.Description = "Fixture grocer (edited)";
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", movedMatch), ("rowIndexes", new[] { 0 }))),
+            "previewStale");
+
+        var currency = NewPreview(Success(await client.CallToolAsync("preview_transaction_import",
+            PreviewArgs([new { date = yesterday, amount = -7m, description = "Currency" }]))));
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await db.Accounts.FindAsync(_accountId))!.Currency = "AUD";
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", currency), ("rowIndexes", new[] { 0 }))),
+            "previewStale");
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await db.Accounts.FindAsync(_accountId))!.Currency = "NZD";
+            await db.SaveChangesAsync();
+        }
+
+        var stale = NewPreview(Success(await client.CallToolAsync("preview_transaction_import",
+            PreviewArgs([new { date = yesterday, amount = -9m, description = "Stale" }]))));
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(new Transaction { AccountId = _accountId, Amount = -1m, Description = "Synced meanwhile",
+                TransactionDate = DateTime.UtcNow, Type = TransactionType.Expense });
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", stale), ("rowIndexes", new[] { 0 }))),
+            "previewStale");
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", expired), ("rowIndexes", new[] { 0 }))),
+            "previewExpired");
+        var afterSync = await Ledger();
+        Assert.Equal(before + 218m - 1m, afterSync);
+
+        // Undo removes the whole batch once; a manager share cannot.
+        Error(await manager.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))), "notFound");
+        var undone = Success(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))));
+        MatchesSchema("undo_transaction_import", undone);
+        Assert.Equal(2, undone.GetProperty("removedCount").GetInt32());
+        Assert.Equal(-218m, undone.GetProperty("ledgerChange").GetDecimal());
+        Assert.Equal(afterSync - 218m, await Ledger());
+        Assert.True(Success(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))))
+            .GetProperty("alreadyUndone").GetBoolean());
+        Assert.Equal(afterSync - 218m, await Ledger());
+    }
+
+    [Fact]
+    public async Task RowsTheBankSyncWillFetchCannotBeImported()
+    {
+        // The fixture account's connection last synced yesterday; its next sync re-fetches from three
+        // days before that.
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        string Day(int daysAgo) => DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-daysAgo)).ToString("yyyy-MM-dd");
+        var preview = Success(await client.CallToolAsync("preview_transaction_import", Args(("accountId", _accountId),
+            ("currency", "NZD"), ("rows", new object[]
+            {
+                new { date = Day(3), amount = -15m, description = "Recent" },
+                new { date = Day(20), amount = -25m, description = "Old statement row" }
+            }))));
+
+        var covered = preview.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("coveredByBankSync").GetBoolean()).ToArray();
+        Assert.Equal(new[] { true, false }, covered);
+        Assert.Equal(Day(5), preview.GetProperty("bankSyncCoversFrom").GetString());
+        Assert.Equal(-25m, preview.GetProperty("newRowsTotal").GetDecimal());
+
+        var previewId = preview.GetProperty("previewId").GetGuid();
+        Error(await client.CallToolAsync("commit_transaction_import", Args(("previewId", previewId), ("rowIndexes", new[] { 0, 1 }))),
+            "importCoveredBySync");
+        var receipt = Success(await client.CallToolAsync("commit_transaction_import",
+            Args(("previewId", previewId), ("rowIndexes", new[] { 1 }))));
+        Assert.Equal(-25m, receipt.GetProperty("ledgerChange").GetDecimal());
+    }
+
+    [Fact]
+    public async Task UndoRefusesABatchWithATransactionLinkedSinceAndRemovesNothing()
+    {
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var day = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-10)).ToString("yyyy-MM-dd");
+        var preview = Success(await client.CallToolAsync("preview_transaction_import", Args(("accountId", _accountId),
+            ("currency", "NZD"), ("rows", new object[]
+            {
+                new { date = day, amount = -70m, description = "Card repayment" },
+                new { date = day, amount = -5m, description = "Fee" }
+            }))));
+        var receipt = Success(await client.CallToolAsync("commit_transaction_import",
+            Args(("previewId", preview.GetProperty("previewId").GetGuid()), ("rowIndexes", new[] { 0, 1 }))));
+        var ids = receipt.GetProperty("transactions").EnumerateArray().Select(t => t.GetProperty("transactionId").GetInt32()).ToArray();
+
+        var batchId = receipt.GetProperty("batchId").GetGuid();
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            // Categorization matched the fee to a recurring pattern.
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(RecurringOccurrence.CreatePosted(1, DateTime.UtcNow.AddDays(-10), -5m, ids[1], DateTime.UtcNow.AddDays(-10), -5m));
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))), "importNotUndoable");
+
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.RemoveRange(db.RecurringOccurrences);
+            (await db.Transactions.FindAsync(ids[0]))!.TransferId = Guid.NewGuid();
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))), "importNotUndoable");
+        await using (var check = _server.Services.CreateAsyncScope())
+        {
+            var db = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            Assert.Equal(2, await db.Transactions.CountAsync(t => ids.Contains(t.Id)));
+        }
+    }
+
+    [Fact]
     public async Task CreatesUpdatesAndPreviewsPersonalRulesWithoutAssigningTransactions()
     {
         using var http = CreateHttp(_owner);
@@ -712,6 +941,39 @@ public sealed class McpHttpTests : IAsyncLifetime
     /// </summary>
     private static class SchemaCheck
     {
+        /// <summary>Asserts that every object schema reachable from <paramref name="schema"/> requires all its properties.</summary>
+        public static void AllPropertiesRequired(JsonElement root, JsonElement schema, string path, int depth = 0)
+        {
+            if (depth > 20 || schema.ValueKind != JsonValueKind.Object)
+                return;
+            if (schema.TryGetProperty("$ref", out var reference) && reference.GetString() is { } pointer && pointer.StartsWith("#/"))
+            {
+                var target = root;
+                foreach (var part in pointer[2..].Split('/'))
+                    target = target.GetProperty(part.Replace("~1", "/").Replace("~0", "~"));
+                AllPropertiesRequired(root, target, path, depth + 1);
+            }
+            if (schema.TryGetProperty("properties", out var properties))
+            {
+                var required = schema.TryGetProperty("required", out var list)
+                    ? list.EnumerateArray().Select(r => r.GetString()).ToHashSet()
+                    : [];
+                foreach (var property in properties.EnumerateObject())
+                {
+                    Assert.True(required.Contains(property.Name), $"{path}.{property.Name} is not required");
+                    AllPropertiesRequired(root, property.Value, $"{path}.{property.Name}", depth + 1);
+                }
+            }
+            if (schema.TryGetProperty("items", out var items))
+                AllPropertiesRequired(root, items, $"{path}[]", depth + 1);
+            foreach (var keyword in new[] { "anyOf", "oneOf", "allOf" })
+            {
+                if (schema.TryGetProperty(keyword, out var options))
+                    foreach (var option in options.EnumerateArray())
+                        AllPropertiesRequired(root, option, path, depth + 1);
+            }
+        }
+
         public static void Validate(JsonElement root, JsonElement schema, JsonElement value, string path, List<string> errors)
         {
             if (schema.ValueKind == JsonValueKind.False)

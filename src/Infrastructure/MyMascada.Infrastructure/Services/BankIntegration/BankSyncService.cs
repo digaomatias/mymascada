@@ -1,3 +1,4 @@
+using MyMascada.Application.Features.BankConnections.Services;
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using MyMascada.Application.Common.Interfaces;
@@ -36,16 +37,6 @@ public class BankSyncService : IBankSyncService
     /// How long after a migration the loosened dedup tolerance applies.
     /// </summary>
     private const int MigrationFallbackWindowDays = 30;
-
-    /// <summary>
-    /// Default sync window: last 30 days
-    /// </summary>
-    private const int DefaultSyncDays = 30;
-
-    /// <summary>
-    /// Days to overlap with last sync to catch any transactions that may have been delayed
-    /// </summary>
-    private const int SyncOverlapDays = 3;
 
     /// <summary>
     /// Minimum confidence score for auto-categorization (transaction marked as reviewed).
@@ -199,7 +190,7 @@ public class BankSyncService : IBankSyncService
 
             // 5. Calculate date range (last 30 days by default, or from last sync with overlap)
             var to = DateTime.UtcNow.Date.AddDays(1); // Include today's transactions
-            var from = connection.LastSyncAt?.Date.AddDays(-SyncOverlapDays) ?? to.AddDays(-DefaultSyncDays);
+            var from = BankSyncWindow.FetchFrom(connection.LastSyncAt, to.AddDays(-1));
 
             _logger.LogInformation(
                 "Starting bank sync for connection {ConnectionId} ({ProviderId}) from {From:yyyy-MM-dd} to {To:yyyy-MM-dd}",

@@ -163,4 +163,31 @@
   <data name="mcp_transferPair" xml:space="preserve">
     <value>Essas transações não podem ser vinculadas como transferência. Use duas transações diferentes, de contas diferentes e na mesma moeda: a de saída negativa, a de entrada positiva e valores com diferença de até 5%.</value>
   </data>
+  <data name="mcp_importRows" xml:space="preserve">
+    <value>Informe de 1 a 100 linhas, cada uma com data, valor diferente de zero com até duas casas decimais, descrição de até 500 caracteres e referência opcional de até 50 caracteres.</value>
+  </data>
+  <data name="mcp_importCurrency" xml:space="preserve">
+    <value>A moeda das linhas não corresponde à moeda da conta.</value>
+  </data>
+  <data name="mcp_importPreviewLimit" xml:space="preserve">
+    <value>Há muitas prévias de importação abertas. Confirme uma ou aguarde 15 minutos até que expirem.</value>
+  </data>
+  <data name="mcp_importSelection" xml:space="preserve">
+    <value>Selecione um ou mais índices de linha da prévia.</value>
+  </data>
+  <data name="mcp_previewExpired" xml:space="preserve">
+    <value>Esta prévia de importação expirou. Gere a prévia das linhas novamente.</value>
+  </data>
+  <data name="mcp_previewStale" xml:space="preserve">
+    <value>A conta mudou desde esta prévia, então nada foi importado. Gere a prévia das linhas novamente.</value>
+  </data>
+  <data name="mcp_importCommitted" xml:space="preserve">
+    <value>Esta prévia já foi importada com outra seleção de linhas.</value>
+  </data>
+  <data name="mcp_importNotUndoable" xml:space="preserve">
+    <value>Esta importação não pode ser desfeita porque algumas transações estão vinculadas a uma transferência, divisão, carteira, conciliação ou pagamento recorrente. Nada foi removido.</value>
+  </data>
+  <data name="mcp_importCoveredBySync" xml:space="preserve">
+    <value>Algumas linhas selecionadas têm datas que a sincronização bancária desta conta vai buscar. Sincronize a conta em vez de importar essas linhas.</value>
+  </data>
 </root>
