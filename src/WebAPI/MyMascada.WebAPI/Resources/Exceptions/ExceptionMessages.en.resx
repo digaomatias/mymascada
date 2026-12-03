@@ -185,7 +185,7 @@
     <value>This preview was already imported with a different selection of rows.</value>
   </data>
   <data name="mcp_importNotUndoable" xml:space="preserve">
-    <value>This import can't be undone because some of its transactions are linked to a transfer, split, wallet or reconciliation. Nothing was removed.</value>
+    <value>This import can't be undone because some of its transactions are linked to a transfer, split, wallet, reconciliation or recurring payment. Nothing was removed.</value>
   </data>
   <data name="mcp_importCoveredBySync" xml:space="preserve">
     <value>Some selected rows are dated where this account's bank sync will fetch them. Sync the account instead of importing those rows.</value>

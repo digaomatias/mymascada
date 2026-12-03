@@ -698,15 +698,24 @@ public sealed class McpHttpTests : IAsyncLifetime
             Args(("previewId", preview.GetProperty("previewId").GetGuid()), ("rowIndexes", new[] { 0, 1 }))));
         var ids = receipt.GetProperty("transactions").EnumerateArray().Select(t => t.GetProperty("transactionId").GetInt32()).ToArray();
 
+        var batchId = receipt.GetProperty("batchId").GetGuid();
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            // Categorization matched the fee to a recurring pattern.
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(RecurringOccurrence.CreatePosted(1, DateTime.UtcNow.AddDays(-10), -5m, ids[1], DateTime.UtcNow.AddDays(-10), -5m));
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))), "importNotUndoable");
+
         await using (var scope = _server.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.RemoveRange(db.RecurringOccurrences);
             (await db.Transactions.FindAsync(ids[0]))!.TransferId = Guid.NewGuid();
             await db.SaveChangesAsync();
         }
-
-        Error(await client.CallToolAsync("undo_transaction_import", Args(("batchId", receipt.GetProperty("batchId").GetGuid()))),
-            "importNotUndoable");
+        Error(await client.CallToolAsync("undo_transaction_import", Args(("batchId", batchId))), "importNotUndoable");
         await using (var check = _server.Services.CreateAsyncScope())
         {
             var db = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();

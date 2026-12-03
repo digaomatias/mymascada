@@ -91,6 +91,19 @@ public class TransactionImportMatcherTests
     }
 
     [Fact]
+    public void AStrongMatchMovesToAnotherStrongCandidateSoAWeakRowCanMatch()
+    {
+        // Coffee could take either coffee; taking the 17th leaves the 15th for the parking row.
+        var results = TransactionImportMatcher.Match([Row(-5m, "Coffee", dayOffset: 0), Row(-5m, "Parking", dayOffset: -3)],
+            [Existing(1, -5m, "Coffee", dayOffset: 0), Existing(2, -5m, "Coffee", dayOffset: 2)]);
+
+        Assert.Equal(ImportRowStatus.Duplicate, results[0].Status);
+        Assert.Equal(2, results[0].Match!.TransactionId);
+        Assert.Equal(ImportRowStatus.PossibleDuplicate, results[1].Status);
+        Assert.Equal(1, results[1].Match!.TransactionId);
+    }
+
+    [Fact]
     public void AWeakMatchNeverDisplacesAStrongOne()
     {
         var results = TransactionImportMatcher.Match([Row(-8m, "Cinema"), Row(-8m, "Unrelated")],

@@ -190,7 +190,7 @@ public class BankSyncService : IBankSyncService
 
             // 5. Calculate date range (last 30 days by default, or from last sync with overlap)
             var to = DateTime.UtcNow.Date.AddDays(1); // Include today's transactions
-            var from = BankSyncWindow.FetchFrom(connection.LastSyncAt, DateTime.UtcNow);
+            var from = BankSyncWindow.FetchFrom(connection.LastSyncAt, to.AddDays(-1));
 
             _logger.LogInformation(
                 "Starting bank sync for connection {ConnectionId} ({ProviderId}) from {From:yyyy-MM-dd} to {To:yyyy-MM-dd}",

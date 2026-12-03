@@ -75,7 +75,7 @@ public enum TransactionImportError
     /// <summary>The caller has too many open previews.</summary>
     TooManyPreviews,
 
-    /// <summary>Some of the batch's transactions are linked to a transfer, split, wallet or reconciliation.</summary>
+    /// <summary>Some of the batch's transactions are linked to a transfer, split, wallet, reconciliation or recurring payment.</summary>
     NotUndoable,
 
     /// <summary>Another request changed the import at the same time.</summary>

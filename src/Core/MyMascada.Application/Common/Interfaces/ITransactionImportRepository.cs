@@ -39,7 +39,7 @@ public interface ITransactionImportRepository
 
     /// <summary>
     /// Whether any of the transactions is linked to something an undo would leave dangling: a
-    /// transfer, a split, a wallet allocation or a reconciliation.
+    /// transfer, a split, a wallet allocation, a reconciliation or a recurring-payment occurrence.
     /// </summary>
     Task<bool> AnyLinkedAsync(IReadOnlyCollection<int> transactionIds, CancellationToken cancellationToken);
 

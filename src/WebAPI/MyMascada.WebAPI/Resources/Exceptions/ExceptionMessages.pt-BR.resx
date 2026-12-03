@@ -185,7 +185,7 @@
     <value>Esta prévia já foi importada com outra seleção de linhas.</value>
   </data>
   <data name="mcp_importNotUndoable" xml:space="preserve">
-    <value>Esta importação não pode ser desfeita porque algumas transações estão vinculadas a uma transferência, divisão, carteira ou conciliação. Nada foi removido.</value>
+    <value>Esta importação não pode ser desfeita porque algumas transações estão vinculadas a uma transferência, divisão, carteira, conciliação ou pagamento recorrente. Nada foi removido.</value>
   </data>
   <data name="mcp_importCoveredBySync" xml:space="preserve">
     <value>Algumas linhas selecionadas têm datas que a sincronização bancária desta conta vai buscar. Sincronize a conta em vez de importar essas linhas.</value>

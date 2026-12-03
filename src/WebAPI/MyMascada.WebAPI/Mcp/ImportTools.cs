@@ -48,7 +48,7 @@ public sealed class ImportTools(McpToolContext context)
 
     [McpServerTool(Name = "undo_transaction_import", ReadOnly = false, Destructive = true, Idempotent = true,
         OpenWorld = false, UseStructuredContent = true)]
-    [Description("Remove every transaction an import batch created, for example after importing the wrong rows. Refused, with nothing removed, if any of them has since been linked to a transfer, split, wallet or reconciliation. Repeating it does nothing more. Returns how many were removed and the ledger change.")]
+    [Description("Remove every transaction an import batch created, for example after importing the wrong rows. Refused, with nothing removed, if any of them has since been linked to a transfer, split, wallet, reconciliation or recurring payment. Repeating it does nothing more. Returns how many were removed and the ledger change.")]
     public async Task<McpImportUndoReceipt> UndoAsync(Guid batchId, CancellationToken cancellationToken)
     {
         McpValidation.Require(batchId != Guid.Empty, "invalidInput");

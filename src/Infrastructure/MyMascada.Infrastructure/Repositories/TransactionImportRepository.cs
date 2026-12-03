@@ -71,7 +71,11 @@ public class TransactionImportRepository(ApplicationDbContext context) : ITransa
             (t.TransferId != null || t.RelatedTransactionId != null || t.Status == TransactionStatus.Reconciled), cancellationToken) ||
         await context.TransactionSplits.AnyAsync(s => transactionIds.Contains(s.TransactionId), cancellationToken) ||
         await context.WalletAllocations.AnyAsync(w => transactionIds.Contains(w.TransactionId), cancellationToken) ||
-        await context.ReconciliationItems.AnyAsync(r => r.TransactionId != null && transactionIds.Contains(r.TransactionId.Value), cancellationToken);
+        await context.ReconciliationItems.AnyAsync(r => r.TransactionId != null && transactionIds.Contains(r.TransactionId.Value), cancellationToken) ||
+        // Categorization can match an imported payment to a recurring pattern, which records an
+        // occurrence and moves the pattern's schedule; undo cannot reverse that.
+        await context.RecurringOccurrences.AnyAsync(o => o.TransactionId != null && transactionIds.Contains(o.TransactionId.Value), cancellationToken) ||
+        await context.RecurringTransactionOccurrences.AnyAsync(o => o.TransactionId != null && transactionIds.Contains(o.TransactionId.Value), cancellationToken);
 
     public Task SaveChangesAsync(CancellationToken cancellationToken) => context.SaveChangesAsync(cancellationToken);
 }

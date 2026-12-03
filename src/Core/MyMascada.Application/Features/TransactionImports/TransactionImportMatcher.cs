@@ -8,8 +8,8 @@ namespace MyMascada.Application.Features.TransactionImports;
 /// days. Each existing transaction is claimed by at most one row, so a statement with two identical
 /// rows against one existing transaction yields one duplicate and one new row. Strong matches
 /// (similar description or same reference) are assigned before amount-and-date-only matches, so a
-/// weak match never takes a transaction a row matches strongly, and within each kind as many rows
-/// as possible are matched.
+/// weak match never takes a transaction a row matches strongly, and as many rows as possible are
+/// matched: strong ones first, then weak ones, moving earlier matches when that lets another row match.
 /// </summary>
 public static partial class TransactionImportMatcher
 {
@@ -49,10 +49,11 @@ public static partial class TransactionImportMatcher
             {
                 if (IsStrong(option) != strong || !visited.Add(option.TransactionId))
                     continue;
-                // A transaction already taken can only be freed by a row matched in this same pass, so
-                // weak matching never displaces a strong match.
+                // A taken transaction is freed only if its row can move to another match of its own
+                // kind, so weak matching may shift a strong match to another strong candidate but
+                // never turns it weak or drops it.
                 if (owner.TryGetValue(option.TransactionId, out var holder) &&
-                    (pass[holder] != strong || !TryAssign(holder, strong, visited)))
+                    !TryAssign(holder, pass[holder]!.Value, visited))
                     continue;
                 owner[option.TransactionId] = row;
                 matches[row] = option;
