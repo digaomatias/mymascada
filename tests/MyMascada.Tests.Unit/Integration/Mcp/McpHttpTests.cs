@@ -621,6 +621,7 @@ public sealed class McpHttpTests : IAsyncLifetime
                 Type = amount < 0 ? TransactionType.Expense : TransactionType.Income
             };
             var checkingDebit = Row(_accountId, -300m);
+            checkingDebit.Splits.Add(new TransactionSplit { CategoryId = _categoryId, Amount = -300m });
             var savingsDebit = Row(savings.Id, -300m);
             var credit = Row(card.Id, 300m);
             db.AddRange(checkingDebit, savingsDebit, credit);
@@ -638,6 +639,9 @@ public sealed class McpHttpTests : IAsyncLifetime
         Assert.Equal(creditId, filtered.GetProperty("incoming").GetProperty("id").GetInt32());
         Assert.Equal(0, filtered.GetProperty("outgoingAlternatives").GetInt32());
         Assert.Equal(1, filtered.GetProperty("incomingAlternatives").GetInt32());
+        // Split rows come back with their categories named.
+        var split = Assert.Single(filtered.GetProperty("outgoing").GetProperty("splits").EnumerateArray());
+        Assert.Equal("Fixture category", split.GetProperty("categoryName").GetString());
         Assert.Equal(2, Success(await client.CallToolAsync("find_transfer_candidates", Args()))
             .GetProperty("items").GetArrayLength());
         Assert.NotEqual(savingsDebitId, checkingDebitId);

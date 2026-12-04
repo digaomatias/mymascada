@@ -806,6 +806,7 @@ public class TransactionRepository : ITransactionRepository
             .Include(t => t.Account)
             .Include(t => t.Category)
             .Include(t => t.Splits)
+                .ThenInclude(s => s.Category)
             .Where(t => rowIds.Contains(t.Id))
             .ToDictionaryAsync(t => t.Id, cancellationToken);
 
