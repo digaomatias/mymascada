@@ -181,7 +181,8 @@ public sealed class McpHttpTests : IAsyncLifetime
             ("list_categories", Args()),
             ("list_rules", Args()),
             ("list_bank_connections", Args()),
-            ("get_bank_connection", Args(("connectionId", _connectionId)))
+            ("get_bank_connection", Args(("connectionId", _connectionId))),
+            ("find_transfer_candidates", Args())
         ];
         // The import tools' results list every property as required (nullable ones typed "T or null").
         foreach (var name in new[] { "preview_transaction_import", "commit_transaction_import", "undo_transaction_import" })
@@ -503,6 +504,275 @@ public sealed class McpHttpTests : IAsyncLifetime
             Assert.False((await strictScope.ServiceProvider.GetRequiredService<ISender>().Send(Link(true))).Success);
         await using (var lenientScope = _server.Services.CreateAsyncScope())
             Assert.True((await lenientScope.ServiceProvider.GetRequiredService<ISender>().Send(Link(false))).Success);
+    }
+
+    [Fact]
+    public async Task FindsOppositeUnlinkedPairsBetweenWritableAccountsAndFlagsAmbiguousOnes()
+    {
+        int cardId, usdCardId, sharedId, debitId, nearId, laterId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            var usdCard = new Account { UserId = _owner, Name = "Fixture USD card", Currency = "USD", Type = AccountType.CreditCard };
+            var viewOnly = new Account { UserId = _outsider, Name = "Partner savings", Currency = "NZD", Type = AccountType.Savings };
+            db.AddRange(card, usdCard, viewOnly);
+            await db.SaveChangesAsync();
+            db.Add(new AccountShare { AccountId = viewOnly.Id, SharedByUserId = _outsider, SharedWithUserId = _owner,
+                Role = AccountShareRole.Viewer, Status = AccountShareStatus.Accepted });
+            Transaction Row(int accountId, decimal amount, int daysAgo, string description,
+                TransactionStatus status = TransactionStatus.Cleared) => new()
+            {
+                AccountId = accountId, Amount = amount, Description = description, Status = status,
+                TransactionDate = DateTime.UtcNow.Date.AddDays(-daysAgo).AddHours(12), Source = TransactionSource.BankApi,
+                Type = amount < 0 ? TransactionType.Expense : TransactionType.Income
+            };
+            var debit = Row(_accountId, -500m, 3, "Fixture card payment");
+            var near = Row(card.Id, 500m, 2, "Fixture payment received");
+            var later = Row(card.Id, 500m, 1, "Fixture second credit");
+            db.AddRange(debit, near, later,
+                Row(card.Id, 500m, 10, "Fixture old credit"),                       // 7 days from the debit
+                Row(_accountId, 500m, 2, "Fixture deposit"),                         // same account
+                Row(usdCard.Id, 500m, 2, "Fixture USD credit"),                      // other currency
+                Row(viewOnly.Id, 500m, 2, "Fixture partner deposit"),                // view-only account
+                Row(card.Id, 500m, 2, "Fixture reversed credit", TransactionStatus.Cancelled),
+                Row(card.Id, 12m, 2, "Fixture credit matching the linked fixture")); // its partner is linked
+            await db.SaveChangesAsync();
+            (cardId, usdCardId, sharedId, debitId, nearId, laterId) = (card.Id, usdCard.Id, viewOnly.Id, debit.Id, near.Id, later.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var managerHttp = CreateHttp(_manager);
+        await using var manager = await ConnectAsync(managerHttp);
+        using var viewerHttp = CreateHttp(_viewer);
+        await using var viewer = await ConnectAsync(viewerHttp);
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "find_transfer_candidates").ProtocolTool.OutputSchema!.Value;
+        static List<(int Out, int In, int Days, int OutAlt, int InAlt)> Pairs(JsonElement page) =>
+            page.GetProperty("items").EnumerateArray().Select(c => (
+                c.GetProperty("outgoing").GetProperty("id").GetInt32(), c.GetProperty("incoming").GetProperty("id").GetInt32(),
+                c.GetProperty("daysApart").GetInt32(), c.GetProperty("outgoingAlternatives").GetInt32(),
+                c.GetProperty("incomingAlternatives").GetInt32())).ToList();
+
+        // The debit can pair with either card credit, so it reports one alternative; newest pair first.
+        var all = Success(await client.CallToolAsync("find_transfer_candidates", Args()));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, all, "find_transfer_candidates", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        Assert.Equal([(debitId, laterId, 2, 1, 0), (debitId, nearId, 1, 1, 0)], Pairs(all));
+        var first = all.GetProperty("items")[0];
+        Assert.Equal(-500m, first.GetProperty("outgoing").GetProperty("amount").GetDecimal());
+        Assert.Equal("Fixture card", first.GetProperty("incoming").GetProperty("accountName").GetString());
+
+        Assert.Equal([(debitId, nearId, 1, 0, 0)], Pairs(Success(await client.CallToolAsync("find_transfer_candidates",
+            Args(("maxDaysApart", 1))))));
+        Assert.Empty(Pairs(Success(await client.CallToolAsync("find_transfer_candidates", Args(("maxDaysApart", 0))))));
+        Assert.Equal(2, Pairs(Success(await client.CallToolAsync("find_transfer_candidates", Args(("accountId", cardId))))).Count);
+        Assert.Empty(Pairs(Success(await client.CallToolAsync("find_transfer_candidates", Args(("accountId", usdCardId))))));
+        Assert.Empty(Pairs(Success(await client.CallToolAsync("find_transfer_candidates", Args(
+            ("startDate", DateTimeOffset.UtcNow.AddDays(-40)), ("endDate", DateTimeOffset.UtcNow.AddDays(-20)))))));
+        // A range ending the day before the credit still finds the pair through the debit inside it.
+        Assert.Contains((debitId, nearId, 1, 0, 0), Pairs(Success(await client.CallToolAsync("find_transfer_candidates", Args(
+            ("startDate", new DateTimeOffset(DateTime.UtcNow.Date.AddDays(-5))), ("endDate", new DateTimeOffset(DateTime.UtcNow.Date.AddDays(-3).AddHours(13))),
+            ("maxDaysApart", 1))))));
+
+        var firstPage = Success(await client.CallToolAsync("find_transfer_candidates", Args(("pageSize", 1))));
+        Assert.True(firstPage.GetProperty("hasNextPage").GetBoolean());
+        Assert.Equal([(debitId, laterId, 2, 1, 0)], Pairs(firstPage));
+        var secondPage = Success(await client.CallToolAsync("find_transfer_candidates", Args(("pageSize", 1), ("page", 2))));
+        Assert.False(secondPage.GetProperty("hasNextPage").GetBoolean());
+        Assert.Equal([(debitId, nearId, 1, 1, 0)], Pairs(secondPage));
+
+        // Only accounts the caller can change: the Manager can change the checking account but not the
+        // card, and a viewer can change neither.
+        Assert.Empty(Pairs(Success(await manager.CallToolAsync("find_transfer_candidates", Args()))));
+        Assert.Empty(Pairs(Success(await viewer.CallToolAsync("find_transfer_candidates", Args()))));
+        Error(await client.CallToolAsync("find_transfer_candidates", Args(("accountId", sharedId))), "notFound");
+        Error(await client.CallToolAsync("find_transfer_candidates", Args(("maxDaysApart", 8))), "maxDaysApart");
+        Error(await client.CallToolAsync("find_transfer_candidates", Args(("maxDaysApart", -1))), "maxDaysApart");
+        Error(await client.CallToolAsync("find_transfer_candidates", Args(
+            ("startDate", DateTimeOffset.UtcNow.AddDays(-400)), ("endDate", DateTimeOffset.UtcNow))), "transferSearchSpan");
+        Error(await client.CallToolAsync("find_transfer_candidates", Args(
+            ("startDate", DateTimeOffset.UtcNow), ("endDate", DateTimeOffset.UtcNow.AddDays(-1)))), "dateRange");
+        Error(await client.CallToolAsync("find_transfer_candidates", Args(
+            ("startDate", new DateTimeOffset(1, 1, 10, 0, 0, 0, TimeSpan.Zero)),
+            ("endDate", new DateTimeOffset(1, 2, 10, 0, 0, 0, TimeSpan.Zero)))), "invalidInput");
+
+        // Nothing was linked by looking.
+        await using var check = _server.Services.CreateAsyncScope();
+        Assert.Equal(0, await check.ServiceProvider.GetRequiredService<ApplicationDbContext>().Transfers.CountAsync());
+    }
+
+    [Fact]
+    public async Task AlternativesCountPartnersOutsideTheAccountFilter()
+    {
+        int savingsDebitId, checkingDebitId, creditId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var savings = new Account { UserId = _owner, Name = "Fixture savings", Currency = "NZD", Type = AccountType.Savings };
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            db.AddRange(savings, card);
+            await db.SaveChangesAsync();
+            Transaction Row(int accountId, decimal amount) => new()
+            {
+                AccountId = accountId, Amount = amount, Description = "Fixture row", Source = TransactionSource.BankApi,
+                TransactionDate = DateTime.UtcNow.Date.AddDays(-2).AddHours(12),
+                Type = amount < 0 ? TransactionType.Expense : TransactionType.Income
+            };
+            var checkingDebit = Row(_accountId, -300m);
+            var savingsDebit = Row(savings.Id, -300m);
+            var credit = Row(card.Id, 300m);
+            db.AddRange(checkingDebit, savingsDebit, credit);
+            await db.SaveChangesAsync();
+            (savingsDebitId, checkingDebitId, creditId) = (savingsDebit.Id, checkingDebit.Id, credit.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+
+        // Filtered to the checking account, the card credit still reports the savings debit as a rival.
+        var filtered = Assert.Single(Success(await client.CallToolAsync("find_transfer_candidates",
+            Args(("accountId", _accountId)))).GetProperty("items").EnumerateArray());
+        Assert.Equal(checkingDebitId, filtered.GetProperty("outgoing").GetProperty("id").GetInt32());
+        Assert.Equal(creditId, filtered.GetProperty("incoming").GetProperty("id").GetInt32());
+        Assert.Equal(0, filtered.GetProperty("outgoingAlternatives").GetInt32());
+        Assert.Equal(1, filtered.GetProperty("incomingAlternatives").GetInt32());
+        Assert.Equal(2, Success(await client.CallToolAsync("find_transfer_candidates", Args()))
+            .GetProperty("items").GetArrayLength());
+        Assert.NotEqual(savingsDebitId, checkingDebitId);
+    }
+
+    [Fact]
+    public async Task UnlinksALinkedPairBackToSpendingAndIncomeWithoutChangingAmountsOrBalances()
+    {
+        int cardId, debitId, paymentId, manualDebitId, manualPaymentId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            db.Add(card);
+            await db.SaveChangesAsync();
+            db.Add(new AccountShare { AccountId = card.Id, SharedByUserId = _owner, SharedWithUserId = _viewer,
+                Role = AccountShareRole.Viewer, Status = AccountShareStatus.Accepted });
+            var debit = new Transaction { AccountId = _accountId, Amount = -500m, Description = "Fixture card payment",
+                TransactionDate = DateTime.UtcNow.AddDays(-3), Type = TransactionType.Expense, CategoryId = _categoryId,
+                Source = TransactionSource.BankApi, IsReviewed = true };
+            var payment = new Transaction { AccountId = card.Id, Amount = 500m, Description = "Fixture payment received",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Income, Source = TransactionSource.CsvImport };
+            var manualDebit = new Transaction { AccountId = _accountId, Amount = -80m, Description = "Fixture typed transfer",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Expense, Source = TransactionSource.Manual };
+            var manualPayment = new Transaction { AccountId = card.Id, Amount = 80m, Description = "Fixture card credit",
+                TransactionDate = DateTime.UtcNow.AddDays(-2), Type = TransactionType.Income, Source = TransactionSource.BankApi };
+            db.AddRange(debit, payment, manualDebit, manualPayment);
+            await db.SaveChangesAsync();
+            (cardId, debitId, paymentId, manualDebitId, manualPaymentId) =
+                (card.Id, debit.Id, payment.Id, manualDebit.Id, manualPayment.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var viewerHttp = CreateHttp(_viewer);
+        await using var viewer = await ConnectAsync(viewerHttp);
+        using var managerHttp = CreateHttp(_manager);
+        await using var manager = await ConnectAsync(managerHttp);
+        using var foreignHttp = CreateHttp(_outsider);
+        await using var foreign = await ConnectAsync(foreignHttp);
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "unlink_transfer").ProtocolTool.OutputSchema!.Value;
+        async Task<decimal> Balance(int accountId) => Success(await client.CallToolAsync("get_account",
+            Args(("accountId", accountId)))).GetProperty("ledgerBalance").GetDecimal();
+        async Task<Guid> Link(int outgoing, int incoming) => Success(await client.CallToolAsync("link_transactions_as_transfer",
+            Args(("outgoingTransactionId", outgoing), ("incomingTransactionId", incoming)))).GetProperty("transferId").GetGuid();
+        static TransactionType TypeOf(JsonElement row) => row.GetProperty("type") is var type && type.ValueKind == JsonValueKind.Number
+            ? (TransactionType)type.GetInt32() : Enum.Parse<TransactionType>(type.GetString()!);
+
+        var transferId = await Link(debitId, paymentId);
+        var manualTransferId = await Link(manualDebitId, manualPaymentId);
+        var (checkingBefore, cardBefore) = (await Balance(_accountId), await Balance(cardId));
+        Dictionary<string, object?> Unlink(Guid id) => Args(("transferId", id));
+
+        // Callers who cannot change both accounts, and unknown transfers, are refused unchanged.
+        Error(await viewer.CallToolAsync("unlink_transfer", Unlink(transferId)), "notFound");
+        Error(await manager.CallToolAsync("unlink_transfer", Unlink(transferId)), "notFound");
+        Error(await foreign.CallToolAsync("unlink_transfer", Unlink(transferId)), "notFound");
+        Error(await client.CallToolAsync("unlink_transfer", Unlink(Guid.NewGuid())), "notFound");
+        Error(await client.CallToolAsync("unlink_transfer", Unlink(Guid.Empty)), "invalidInput");
+        // A side typed in by hand might exist only because of the transfer, so it stays linked.
+        Error(await client.CallToolAsync("unlink_transfer", Unlink(manualTransferId)), "transferNotUnlinkable");
+
+        var unlinked = Success(await client.CallToolAsync("unlink_transfer", Unlink(transferId)));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, unlinked, "unlink_transfer", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        Assert.Equal(transferId, unlinked.GetProperty("transferId").GetGuid());
+        foreach (var (side, id, amount, type) in new[]
+                 {
+                     ("source", debitId, -500m, TransactionType.Expense),
+                     ("destination", paymentId, 500m, TransactionType.Income)
+                 })
+        {
+            var row = unlinked.GetProperty(side);
+            Assert.Equal(id, row.GetProperty("id").GetInt32());
+            Assert.Equal(amount, row.GetProperty("amount").GetDecimal());
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("transferId").ValueKind);
+            Assert.False(row.GetProperty("isTransferSource").GetBoolean());
+            Assert.Equal(type, TypeOf(row));
+        }
+        Assert.Equal(_categoryId, unlinked.GetProperty("source").GetProperty("categoryId").GetInt32());
+        Assert.True(unlinked.GetProperty("source").GetProperty("isReviewed").GetBoolean());
+        Assert.Equal(checkingBefore, await Balance(_accountId));
+        Assert.Equal(cardBefore, await Balance(cardId));
+
+        Error(await client.CallToolAsync("unlink_transfer", Unlink(transferId)), "notFound");
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var record = await db.Transfers.IgnoreQueryFilters().SingleAsync(t => t.TransferId == transferId);
+            Assert.True(record.IsDeleted);
+            Assert.NotNull(record.DeletedAt);
+            foreach (var id in new[] { debitId, paymentId })
+                Assert.Null((await db.Transactions.FindAsync(id))!.RelatedTransactionId);
+            Assert.False((await db.Transfers.SingleAsync(t => t.TransferId == manualTransferId)).IsDeleted);
+            Assert.Equal(manualTransferId, (await db.Transactions.FindAsync(manualDebitId))!.TransferId);
+        }
+
+        // The pair is a candidate again and can be linked afresh.
+        Assert.Contains(Success(await client.CallToolAsync("find_transfer_candidates", Args()))
+            .GetProperty("items").EnumerateArray(), c => c.GetProperty("outgoing").GetProperty("id").GetInt32() == debitId &&
+                                                         c.GetProperty("incoming").GetProperty("id").GetInt32() == paymentId);
+        Assert.NotEqual(transferId, await Link(debitId, paymentId));
+    }
+
+    [Fact]
+    public async Task UnlinkingRefusesATransferMissingOneOfItsTransactions()
+    {
+        Guid transferId;
+        int debitId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var card = new Account { UserId = _owner, Name = "Fixture card", Currency = "NZD", Type = AccountType.CreditCard };
+            db.Add(card);
+            await db.SaveChangesAsync();
+            transferId = Guid.NewGuid();
+            db.Add(new Transfer { TransferId = transferId, Amount = 60m, Currency = "NZD", UserId = _owner,
+                SourceAccountId = _accountId, DestinationAccountId = card.Id, Status = TransferStatus.Completed });
+            var debit = new Transaction { AccountId = _accountId, Amount = -60m, Description = "Fixture lone side",
+                TransactionDate = DateTime.UtcNow.AddDays(-1), Type = TransactionType.TransferComponent,
+                TransferId = transferId, IsTransferSource = true, Source = TransactionSource.BankApi };
+            db.Add(debit);
+            await db.SaveChangesAsync();
+            debitId = debit.Id;
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        Error(await client.CallToolAsync("unlink_transfer", Args(("transferId", transferId))), "invalidState");
+
+        await using var check = _server.Services.CreateAsyncScope();
+        var checkDb = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        Assert.Equal(transferId, (await checkDb.Transactions.FindAsync(debitId))!.TransferId);
+        Assert.False((await checkDb.Transfers.SingleAsync(t => t.TransferId == transferId)).IsDeleted);
     }
 
     [Fact]

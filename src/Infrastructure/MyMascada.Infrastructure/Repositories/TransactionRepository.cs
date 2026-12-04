@@ -4,6 +4,7 @@ using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Common.Models;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Application.Features.Transactions.DTOs;
+using MyMascada.Application.Features.Transfers.Queries;
 using MyMascada.Domain.Common;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
@@ -740,6 +741,89 @@ public class TransactionRepository : ITransactionRepository
             .Where(t => t.TransferId == transferId && accessibleIds.Contains(t.AccountId) && !t.IsDeleted)
             .OrderBy(t => t.Id)
             .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<TransferCandidatePair>> GetTransferCandidatePairsAsync(
+        IReadOnlyCollection<int> accountIds, int? accountId, DateTime fromUtc, DateTime toUtc, int maxDaysApart,
+        int skip, int take, CancellationToken cancellationToken = default)
+    {
+        var ids = accountIds.ToList();
+        if (ids.Count == 0)
+            return [];
+
+        // Opposite unlinked pairs between the accounts with both sides dated in [start, end).
+        // Day arithmetic uses fixed 24-hour steps on UTC-midnight dates: a PostgreSQL day interval
+        // follows the session time zone and is 23 or 25 hours across a daylight-saving change.
+        var dayHours = 24 * maxDaysApart;
+        IQueryable<CandidateRow> Pairs(DateTime start, DateTime end)
+        {
+            var unlinked = _context.Transactions.Where(t => ids.Contains(t.AccountId) &&
+                t.TransferId == null && t.Type != TransactionType.TransferComponent &&
+                t.Status != TransactionStatus.Cancelled &&
+                t.TransactionDate >= start && t.TransactionDate < end);
+            return
+                from o in unlinked.Where(t => t.Amount < 0)
+                join i in unlinked.Where(t => t.Amount > 0) on -o.Amount equals i.Amount
+                where o.AccountId != i.AccountId &&
+                      o.Account.Currency.ToUpper() == i.Account.Currency.ToUpper() &&
+                      i.TransactionDate.Date >= o.TransactionDate.Date.AddHours(-dayHours) &&
+                      i.TransactionDate.Date <= o.TransactionDate.Date.AddHours(dayHours)
+                select new CandidateRow
+                {
+                    OutgoingId = o.Id, IncomingId = i.Id, OutgoingAccountId = o.AccountId, IncomingAccountId = i.AccountId,
+                    OutgoingDate = o.TransactionDate, IncomingDate = i.TransactionDate
+                };
+        }
+
+        // Either side may fall up to maxDaysApart outside the range when its partner is inside it.
+        var shown = Pairs(fromUtc.Date.AddDays(-maxDaysApart), toUtc.Date.AddDays(maxDaysApart + 1))
+            .Where(p => ((p.OutgoingDate >= fromUtc && p.OutgoingDate <= toUtc) ||
+                         (p.IncomingDate >= fromUtc && p.IncomingDate <= toUtc)) &&
+                        (accountId == null || p.OutgoingAccountId == accountId || p.IncomingAccountId == accountId));
+
+        var page = await shown
+            .OrderByDescending(p => p.OutgoingDate).ThenByDescending(p => p.OutgoingId).ThenByDescending(p => p.IncomingId)
+            .Skip(skip).Take(take)
+            .Select(p => new { p.OutgoingId, p.IncomingId })
+            .ToListAsync(cancellationToken);
+        if (page.Count == 0)
+            return [];
+
+        // Alternatives count every partner a shown row has on any of the accounts, whatever the
+        // range or account filter, so a filtered search never makes an ambiguous pair look unique.
+        var outgoingIds = page.Select(p => p.OutgoingId).Distinct().ToList();
+        var incomingIds = page.Select(p => p.IncomingId).Distinct().ToList();
+        var all = Pairs(fromUtc.Date.AddDays(-2 * maxDaysApart), toUtc.Date.AddDays(2 * maxDaysApart + 1));
+        var outgoingMatches = await all.Where(p => outgoingIds.Contains(p.OutgoingId))
+            .GroupBy(p => p.OutgoingId).Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
+        var incomingMatches = await all.Where(p => incomingIds.Contains(p.IncomingId))
+            .GroupBy(p => p.IncomingId).Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
+
+        var rowIds = outgoingIds.Concat(incomingIds).ToList();
+        var rows = await _context.Transactions.AsNoTracking()
+            .Include(t => t.Account)
+            .Include(t => t.Category)
+            .Include(t => t.Splits)
+            .Where(t => rowIds.Contains(t.Id))
+            .ToDictionaryAsync(t => t.Id, cancellationToken);
+
+        // The caller runs these reads in one snapshot, so every page row and count is present.
+        return page
+            .Select(p => new TransferCandidatePair(rows[p.OutgoingId], rows[p.IncomingId],
+                outgoingMatches[p.OutgoingId], incomingMatches[p.IncomingId]))
+            .ToList();
+    }
+
+    private sealed class CandidateRow
+    {
+        public int OutgoingId { get; init; }
+        public int IncomingId { get; init; }
+        public int OutgoingAccountId { get; init; }
+        public int IncomingAccountId { get; init; }
+        public DateTime OutgoingDate { get; init; }
+        public DateTime IncomingDate { get; init; }
     }
 
     public async Task<(decimal currentMonth, decimal previousMonth)> GetMonthlySpendingAsync(int accountId, Guid userId)

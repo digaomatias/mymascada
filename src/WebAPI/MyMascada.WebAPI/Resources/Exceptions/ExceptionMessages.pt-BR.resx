@@ -163,6 +163,15 @@
   <data name="mcp_transferPair" xml:space="preserve">
     <value>Essas transações não podem ser vinculadas como transferência. Use duas transações diferentes, de contas diferentes e na mesma moeda: a de saída negativa, a de entrada positiva e valores com diferença de até 5%.</value>
   </data>
+  <data name="mcp_maxDaysApart" xml:space="preserve">
+    <value>maxDaysApart deve estar entre 0 e 7.</value>
+  </data>
+  <data name="mcp_transferSearchSpan" xml:space="preserve">
+    <value>Pesquise no máximo 366 dias de transações por vez.</value>
+  </data>
+  <data name="mcp_transferNotUnlinkable" xml:space="preserve">
+    <value>Esta transferência não pode ser desvinculada: uma das transações foi lançada manualmente e pode ter sido criada só para registrar a transferência, então desvinculá-la poderia deixar uma despesa ou receita que nunca aconteceu. Ela continua vinculada.</value>
+  </data>
   <data name="mcp_importRows" xml:space="preserve">
     <value>Informe de 1 a 100 linhas, cada uma com data, valor diferente de zero com até duas casas decimais, descrição de até 500 caracteres e referência opcional de até 50 caracteres.</value>
   </data>
