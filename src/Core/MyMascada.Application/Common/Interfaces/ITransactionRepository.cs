@@ -1,6 +1,7 @@
 using MyMascada.Application.Features.Accounts.Queries;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Application.Features.Transactions.DTOs;
+using MyMascada.Application.Features.Transfers.Queries;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
 
@@ -90,7 +91,20 @@ public interface ITransactionRepository
     // Transfer detection
     Task<List<Transaction>> GetUserTransactionsAsync(Guid userId, bool includeDeleted = false, bool includeReviewed = true, bool includeTransfers = true, DateTime? sinceDate = null);
     Task<List<Transaction>> GetByTransferIdAsync(Guid transferId, Guid userId);
-    
+
+    /// <summary>
+    /// Unlinked outgoing/incoming pairs on the given accounts that may be one transfer: different
+    /// accounts, same currency, exactly opposite amounts, at most <paramref name="maxDaysApart"/>
+    /// calendar days apart, at least one side dated in [<paramref name="fromUtc"/>, <paramref name="toUtc"/>].
+    /// When <paramref name="accountId"/> is set, one side must be on it. Ordered newest outgoing
+    /// first; each pair carries how many candidate partners each side has in the whole search.
+    /// Rows come with Account, Category and Splits loaded, untracked. Run it inside a repeatable-read
+    /// transaction: it reads several times and expects them to agree.
+    /// </summary>
+    Task<IReadOnlyList<TransferCandidatePair>> GetTransferCandidatePairsAsync(
+        IReadOnlyCollection<int> accountIds, int? accountId, DateTime fromUtc, DateTime toUtc, int maxDaysApart,
+        int skip, int take, CancellationToken cancellationToken = default);
+
     // Amount normalization
     Task<IEnumerable<Transaction>> GetAllTransactionsForNormalizationAsync(Guid userId);
     

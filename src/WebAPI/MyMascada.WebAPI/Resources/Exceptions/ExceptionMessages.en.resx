@@ -163,6 +163,15 @@
   <data name="mcp_transferPair" xml:space="preserve">
     <value>These transactions cannot be linked as a transfer. Use two different transactions from different accounts in the same currency: the outgoing one negative, the incoming one positive, and amounts within 5% of each other.</value>
   </data>
+  <data name="mcp_maxDaysApart" xml:space="preserve">
+    <value>maxDaysApart must be from 0 to 7.</value>
+  </data>
+  <data name="mcp_transferSearchSpan" xml:space="preserve">
+    <value>Search at most 366 days of transactions at a time.</value>
+  </data>
+  <data name="mcp_transferNotUnlinkable" xml:space="preserve">
+    <value>This transfer cannot be unlinked: one of its transactions was entered by hand and may have been created only to record the transfer, so unlinking it could leave an expense or income that never happened. It stays linked.</value>
+  </data>
   <data name="mcp_importRows" xml:space="preserve">
     <value>Provide 1 to 100 rows, each with a date, a nonzero amount with up to two decimal places, a description of up to 500 characters and an optional reference of up to 50 characters.</value>
   </data>

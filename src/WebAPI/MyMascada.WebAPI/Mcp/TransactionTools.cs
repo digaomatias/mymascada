@@ -5,6 +5,8 @@ using MyMascada.Application.Features.Categorization.Queries;
 using MyMascada.Application.Features.Transactions.Commands;
 using MyMascada.Application.Features.Transactions.DTOs;
 using MyMascada.Application.Features.Transactions.Queries;
+using MyMascada.Application.Features.Transfers.Commands;
+using MyMascada.Application.Features.Transfers.Queries;
 using MyMascada.Domain.Enums;
 
 namespace MyMascada.WebAPI.Mcp;
@@ -154,7 +156,7 @@ public sealed class TransactionTools(McpToolContext context, IAccountAccessServi
 
     [McpServerTool(Name = "link_transactions_as_transfer", ReadOnly = false, Destructive = true, Idempotent = false,
         OpenWorld = false, UseStructuredContent = true)]
-    [Description("Link two existing transactions as one transfer between your accounts, such as a credit card payment and the bank debit that paid it. The outgoing one must be negative and the incoming one positive, in different accounts and the same currency, with amounts within 5% of each other, and neither may already be a transfer. Both then count as a transfer, not spending or income. Amounts, dates, categories and account balances are unchanged. Show the user both transactions first and link only a pair they confirm.")]
+    [Description("Link two existing transactions as one transfer between your accounts, such as a credit card payment and the bank debit that paid it. The outgoing one must be negative and the incoming one positive, in different accounts and the same currency, with amounts within 5% of each other, and neither may already be a transfer. Both then count as a transfer, not spending or income. Amounts, dates, categories and account balances are unchanged. unlink_transfer cannot undo a link that includes a hand-entered transaction (source Manual), so say so before linking one. Show the user both transactions first and link only a pair they confirm.")]
     public async Task<McpTransferLink> LinkAsTransferAsync(int outgoingTransactionId, int incomingTransactionId,
         CancellationToken cancellationToken)
     {
@@ -195,6 +197,49 @@ public sealed class TransactionTools(McpToolContext context, IAccountAccessServi
         return new(linkedOutgoing.TransferId!.Value, McpTransaction.From(linkedOutgoing), McpTransaction.From(linkedIncoming));
     }
 
+    [McpServerTool(Name = "find_transfer_candidates", ReadOnly = true, Destructive = false, Idempotent = true,
+        OpenWorld = false, UseStructuredContent = true)]
+    [Description("Find pairs of unlinked transactions that may be one transfer between your accounts, such as a bank debit and the credit-card payment it made: an outgoing (negative) and an incoming (positive) transaction in different accounts you can change, in the same currency, with exactly opposite amounts and dated at most maxDaysApart calendar days apart (default 3, 0 to 7). At least one side is dated from startDate to endDate (default the last 90 days, at most 366 days). Newest first. These are candidates, not certainties: an unrelated purchase and deposit of the same amount also match, and outgoingAlternatives or incomingAlternatives above 0 means that side has other possible partners in any of your accounts, even outside the filters. Show the user each pair and link only those they confirm with link_transactions_as_transfer; a pair with a hand-entered transaction (source Manual) cannot be unlinked later with unlink_transfer.")]
+    public async Task<McpPage<McpTransferCandidate>> FindTransferCandidatesAsync(
+        DateTimeOffset? startDate = null,
+        DateTimeOffset? endDate = null,
+        int? accountId = null,
+        int maxDaysApart = 3,
+        int page = 1,
+        int pageSize = 25,
+        CancellationToken cancellationToken = default)
+    {
+        McpValidation.Page(page, pageSize);
+        McpValidation.PositiveId(accountId);
+        McpValidation.Require(maxDaysApart is >= 0 and <= 7, "maxDaysApart");
+        var to = endDate?.UtcDateTime ?? DateTime.UtcNow;
+        var from = startDate?.UtcDateTime ?? to.AddDays(-90);
+        McpValidation.Require(from.Year >= 1900 && to.Year <= 9000, "invalidInput");
+        McpValidation.Require(from <= to, "dateRange");
+        McpValidation.Require(to - from <= TimeSpan.FromDays(366), "transferSearchSpan");
+
+        var result = McpValidation.Found(await context.Sender.Send(new FindTransferCandidatesQuery(
+            context.UserId, from, to, maxDaysApart, accountId, page, pageSize), cancellationToken));
+        return new(result.Items.Select(c => new McpTransferCandidate(McpTransaction.From(c.Outgoing),
+                McpTransaction.From(c.Incoming), c.DaysApart, c.OutgoingAlternatives, c.IncomingAlternatives)).ToList(),
+            page, pageSize, result.HasNextPage);
+    }
+
+    [McpServerTool(Name = "unlink_transfer", ReadOnly = false, Destructive = true, Idempotent = false,
+        OpenWorld = false, UseStructuredContent = true)]
+    [Description("Undo a transfer link so its two transactions count as ordinary spending and income again, for example a pair linked by mistake. Pass the transferId shown on either transaction. Both keep their amounts, dates, categories and review state, and account balances are unchanged. Refused for a transfer with a hand-entered transaction (source Manual), because such a row may have been created only to record the transfer and unlinking it would leave an expense or income that never happened; also refused for transfers you can only view. Show the user both transactions and unlink only when they confirm.")]
+    public async Task<McpTransferUnlink> UnlinkTransferAsync(Guid transferId, CancellationToken cancellationToken)
+    {
+        McpValidation.Require(transferId != Guid.Empty, "invalidInput");
+
+        var result = await context.Sender.Send(new UnlinkTransferCommand(context.UserId, transferId), cancellationToken);
+        McpValidation.Require(result.Outcome != UnlinkTransferOutcome.NotFound, "notFound");
+        McpValidation.Require(result.Outcome != UnlinkTransferOutcome.HasManualSide, "transferNotUnlinkable");
+        McpValidation.Require(result.Outcome == UnlinkTransferOutcome.Unlinked, "invalidState");
+
+        return new(transferId, McpTransaction.From(result.Source!), McpTransaction.From(result.Destination!));
+    }
+
     [McpServerTool(Name = "get_categorization_status", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false,
         UseStructuredContent = true)]
     [Description("Get the current UTC month's automatic categorization counts and outstanding work. Use list_transactions for exact review and categorization filters.")]
@@ -229,6 +274,12 @@ public sealed record McpReviewResult(
     bool Success, int RequestedCount, int ReviewedCount, int AlreadyReviewedCount, IReadOnlyList<TransactionBatchIssue> Issues);
 
 public sealed record McpTransferLink(Guid TransferId, McpTransaction Outgoing, McpTransaction Incoming);
+
+public sealed record McpTransferCandidate(
+    McpTransaction Outgoing, McpTransaction Incoming, int DaysApart, int OutgoingAlternatives, int IncomingAlternatives);
+
+/// <summary>The former transfer's two transactions as they are now: Source is the side money left.</summary>
+public sealed record McpTransferUnlink(Guid TransferId, McpTransaction Source, McpTransaction Destination);
 
 public sealed record McpSplit(int CategoryId, decimal Amount, string? Description = null);
 
