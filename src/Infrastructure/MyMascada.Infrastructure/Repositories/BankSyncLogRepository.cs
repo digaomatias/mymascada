@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using MyMascada.Application.Common.Interfaces;
+using MyMascada.Application.Features.Reconciliation.Queries;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
 using MyMascada.Infrastructure.Data;
@@ -95,6 +96,23 @@ public class BankSyncLogRepository : IBankSyncLogRepository
                  _context.AccountShares.Any(s => s.AccountId == log.BankConnection.AccountId &&
                      s.SharedWithUserId == userId && s.Status == AccountShareStatus.Accepted)))
             .ToDictionaryAsync(log => log.Id, log => log.Details, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<BankSyncLogDetails>?> GetOwnerDetailsForAccountAsync(
+        Guid userId, int accountId, DateTime startedFromUtc, int take, CancellationToken ct = default)
+    {
+        if (!await _context.BankConnections.AnyAsync(c => c.AccountId == accountId && c.UserId == userId, ct))
+            return null;
+
+        return await _context.BankSyncLogs
+            .AsNoTracking()
+            .Where(log => log.BankConnection.AccountId == accountId && log.BankConnection.UserId == userId &&
+                          log.TransactionsSkipped > 0 && log.StartedAt >= startedFromUtc)
+            .OrderByDescending(log => log.StartedAt).ThenByDescending(log => log.Id)
+            .Take(take)
+            .Select(log => new BankSyncLogDetails(log.Id, log.StartedAt, log.TransactionsSkipped, log.Details))
+            .ToListAsync(ct);
     }
 
     /// <inheritdoc />

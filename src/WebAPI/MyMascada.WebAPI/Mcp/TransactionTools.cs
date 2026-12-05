@@ -225,6 +225,30 @@ public sealed class TransactionTools(McpToolContext context, IAccountAccessServi
             page, pageSize, result.HasNextPage);
     }
 
+    [McpServerTool(Name = "find_possible_duplicates", ReadOnly = true, Destructive = false, Idempotent = true,
+        OpenWorld = false, UseStructuredContent = true)]
+    [Description("Find pairs of transactions that may be the same payment recorded twice in one account you can view: exactly the same signed amount, neither cancelled, dated at most 3 calendar days apart, at least one dated from startDate to endDate (default the last 90 days, at most 366 days). Transfer rows are included. Pairs marked as not duplicates in the app are left out. first was added to MyMascada before second. similarDescription and sameReference make a duplicate more likely. The classic duplicate is a hand-entered (source Manual) or imported row that a bank sync later added again. differentBankIds means both rows came from the bank feed with different bank transaction IDs, which usually means two real payments, except when the bank re-sent a pending payment as posted or reissued its ID. Repeated identical purchases (two coffees on one day) are legitimate. Newest first. Nothing is deleted or changed: show the user the pairs and let them remove a duplicate in the app.")]
+    public async Task<McpPage<McpPossibleDuplicate>> FindPossibleDuplicatesAsync(
+        DateTimeOffset? startDate = null,
+        DateTimeOffset? endDate = null,
+        int? accountId = null,
+        int page = 1,
+        int pageSize = 25,
+        CancellationToken cancellationToken = default)
+    {
+        McpValidation.Page(page, pageSize);
+        McpValidation.PositiveId(accountId);
+        var to = endDate?.UtcDateTime ?? DateTime.UtcNow;
+        var from = startDate?.UtcDateTime ?? to.AddDays(-90);
+        McpValidation.Require(from.Year >= 1900 && to.Year <= 9000, "invalidInput");
+        McpValidation.Require(from <= to, "dateRange");
+        McpValidation.Require(to - from <= TimeSpan.FromDays(366), "transferSearchSpan");
+
+        var result = McpValidation.Found(await context.Sender.Send(new FindPossibleDuplicatesQuery(
+            context.UserId, from, to, accountId, page, pageSize), cancellationToken));
+        return new(result.Items.Select(McpPossibleDuplicate.From).ToList(), page, pageSize, result.HasNextPage);
+    }
+
     [McpServerTool(Name = "unlink_transfer", ReadOnly = false, Destructive = true, Idempotent = false,
         OpenWorld = false, UseStructuredContent = true)]
     [Description("Undo a transfer link so its two transactions count as ordinary spending and income again, for example a pair linked by mistake. Pass the transferId shown on either transaction. Both keep their amounts, dates, categories and review state, and account balances are unchanged. Refused for a transfer with a hand-entered transaction (source Manual), because such a row may have been created only to record the transfer and unlinking it would leave an expense or income that never happened; also refused for transfers you can only view. Show the user both transactions and unlink only when they confirm.")]
@@ -280,6 +304,16 @@ public sealed record McpTransferCandidate(
 
 /// <summary>The former transfer's two transactions as they are now: Source is the side money left.</summary>
 public sealed record McpTransferUnlink(Guid TransferId, McpTransaction Source, McpTransaction Destination);
+
+/// <summary>A possible duplicate pair; first was added to MyMascada before second.</summary>
+public sealed record McpPossibleDuplicate(
+    McpTransaction First, McpTransaction Second, int DaysApart, bool SimilarDescription, bool SameReference,
+    bool DifferentBankIds)
+{
+    internal static McpPossibleDuplicate From(PossibleDuplicate pair) => new(
+        McpTransaction.From(pair.First), McpTransaction.From(pair.Second), pair.DaysApart, pair.SimilarDescription,
+        pair.SameReference, pair.DifferentBankIds);
+}
 
 public sealed record McpSplit(int CategoryId, decimal Amount, string? Description = null);
 

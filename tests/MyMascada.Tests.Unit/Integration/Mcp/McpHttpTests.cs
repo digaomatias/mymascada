@@ -23,6 +23,7 @@ using MyMascada.Application.Features.BankConnections.DTOs;
 using MyMascada.Application.Features.Categorization.Services;
 using MyMascada.Application.Features.Transactions.Commands;
 using MyMascada.Application.Features.Transactions.DTOs;
+using MyMascada.Application.Features.Reconciliation.Queries;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Domain.Entities;
 using MyMascada.Domain.Enums;
@@ -94,6 +95,8 @@ public sealed class McpHttpTests : IAsyncLifetime
         services.AddScoped<ICategorizationHistoryService, CategorizationHistoryService>();
         services.AddScoped<IBankConnectionRepository, BankConnectionRepository>();
         services.AddScoped<IBankSyncLogRepository, BankSyncLogRepository>();
+        services.AddScoped<IDuplicateExclusionRepository, DuplicateExclusionRepository>();
+        services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped(typeof(IApplicationLogger<>), typeof(ApplicationLoggerAdapter<>));
         services.AddSingleton<IBankSyncJobService>(_jobs);
         services.AddSingleton(Substitute.For<IBankProviderFactory>());
@@ -182,7 +185,10 @@ public sealed class McpHttpTests : IAsyncLifetime
             ("list_rules", Args()),
             ("list_bank_connections", Args()),
             ("get_bank_connection", Args(("connectionId", _connectionId))),
-            ("find_transfer_candidates", Args())
+            ("find_transfer_candidates", Args()),
+            ("find_possible_duplicates", Args()),
+            ("check_reconciliation", Args(("accountId", _accountId))),
+            ("check_reconciliation", Args(("accountId", _accountId), ("statementBalance", 10m), ("statementDate", "2026-05-31")))
         ];
         // The import tools' results list every property as required (nullable ones typed "T or null").
         foreach (var name in new[] { "preview_transaction_import", "commit_transaction_import", "undo_transaction_import" })
@@ -777,6 +783,419 @@ public sealed class McpHttpTests : IAsyncLifetime
         var checkDb = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         Assert.Equal(transferId, (await checkDb.Transactions.FindAsync(debitId))!.TransferId);
         Assert.False((await checkDb.Transfers.SingleAsync(t => t.TransferId == transferId)).IsDeleted);
+    }
+
+    [Fact]
+    public async Task FindsSameAmountPairsInOneAccountAndLeavesOutDismissedOnes()
+    {
+        int manualId, bankId, xOneId, xTwoId, refOneId, refTwoId, transferRowId, bankTransferId, dOne, dTwo, dThree, savingsId;
+        // One date for the rows and the searches, so a run that crosses UTC midnight still lines up.
+        var today = DateTime.UtcNow.Date;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var savings = new Account { UserId = _owner, Name = "Fixture savings", Currency = "NZD", Type = AccountType.Savings };
+            db.Add(savings);
+            await db.SaveChangesAsync();
+            Transaction Row(int accountId, decimal amount, int daysAgo, string description,
+                TransactionSource source = TransactionSource.BankApi, string? externalId = null,
+                TransactionStatus status = TransactionStatus.Cleared, string? reference = null) => new()
+            {
+                AccountId = accountId, Amount = amount, Description = description, Status = status, Source = source,
+                ExternalId = externalId, ReferenceNumber = reference,
+                // Bank rows are dated at midnight UTC; hand-entered ones carry a time of day.
+                TransactionDate = today.AddDays(-daysAgo).AddHours(source == TransactionSource.Manual ? 9 : 0),
+                Type = amount < 0 ? TransactionType.Expense : TransactionType.Income
+            };
+            // Hand-entered rows store a generated hash where bank rows keep the bank's ID.
+            var manual = Row(_accountId, -25m, 5, "Fixture cafe", TransactionSource.Manual, externalId: "0f3a9c manual hash");
+            var bank = Row(_accountId, -25m, 4, "FIXTURE CAFE 1234 AUCKLAND", externalId: "bank-1");
+            var xOne = Row(_accountId, -7m, 30, "Fixture bakery", externalId: "bank-x1");
+            var xTwo = Row(_accountId, -7m, 30, "Fixture bakery", externalId: "bank-x2");
+            var refOne = Row(_accountId, -9m, 40, "Fixture parking", reference: "ref-1");
+            var refTwo = Row(_accountId, -9m, 41, "Parking fee", TransactionSource.CsvImport, reference: " REF-1 ");
+            var transferRow = Row(_accountId, -60m, 50, "Fixture transfer to savings", TransactionSource.Manual);
+            transferRow.TransferId = Guid.NewGuid();
+            transferRow.Type = TransactionType.TransferComponent;
+            var bankTransfer = Row(_accountId, -60m, 50, "TFR TO SAVINGS");
+            var d1 = Row(_accountId, -15m, 60, "Fixture lunch", TransactionSource.Manual);
+            var d2 = Row(_accountId, -15m, 60, "Fixture lunch", TransactionSource.Manual);
+            var d3 = Row(_accountId, -15m, 61, "Fixture lunch", TransactionSource.Manual);
+            db.AddRange(manual, bank, xOne, xTwo, refOne, refTwo, transferRow, bankTransfer, d1, d2, d3,
+                Row(_accountId, -25m, 9, "Fixture cafe again"),                                      // 4 and 5 days away
+                Row(_accountId, -25m, 5, "Fixture cafe refund", status: TransactionStatus.Cancelled),
+                Row(_accountId, 25m, 5, "Fixture cafe credit"),                                       // opposite sign
+                Row(savings.Id, -25m, 5, "Fixture cafe on savings"),                                  // other account
+                Row(_otherAccountId, -90m, 1, "Fixture grocer copy"));                                // someone else's
+            await db.SaveChangesAsync();
+            // Dismissals belong to a user row; the exclusion's required user is filtered with it.
+            db.AddRange(
+                new User { Id = _owner, Email = "owner@fixture.test", NormalizedEmail = "OWNER@FIXTURE.TEST",
+                    UserName = "fixture-owner", NormalizedUserName = "FIXTURE-OWNER" },
+                new User { Id = _outsider, Email = "outsider@fixture.test", NormalizedEmail = "OUTSIDER@FIXTURE.TEST",
+                    UserName = "fixture-outsider", NormalizedUserName = "FIXTURE-OUTSIDER" });
+            db.Add(new DuplicateExclusion { UserId = _owner, TransactionIds = $"{d1.Id},{d2.Id}" });
+            db.Add(new DuplicateExclusion { UserId = _outsider, TransactionIds = $"{manual.Id},{bank.Id}" });
+            await db.SaveChangesAsync();
+            (manualId, bankId, xOneId, xTwoId, refOneId, refTwoId, transferRowId, bankTransferId, dOne, dTwo, dThree, savingsId) =
+                (manual.Id, bank.Id, xOne.Id, xTwo.Id, refOne.Id, refTwo.Id, transferRow.Id, bankTransfer.Id, d1.Id, d2.Id, d3.Id, savings.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var viewerHttp = CreateHttp(_viewer);
+        await using var viewer = await ConnectAsync(viewerHttp);
+        using var foreignHttp = CreateHttp(_outsider);
+        await using var foreign = await ConnectAsync(foreignHttp);
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "find_possible_duplicates").ProtocolTool.OutputSchema!.Value;
+        static List<(int First, int Second, int Days, bool Similar, bool Reference, bool DifferentIds)> Pairs(JsonElement page) =>
+            page.GetProperty("items").EnumerateArray().Select(p => (
+                p.GetProperty("first").GetProperty("id").GetInt32(), p.GetProperty("second").GetProperty("id").GetInt32(),
+                p.GetProperty("daysApart").GetInt32(), p.GetProperty("similarDescription").GetBoolean(),
+                p.GetProperty("sameReference").GetBoolean(), p.GetProperty("differentBankIds").GetBoolean())).ToList();
+        static (int, int) Ordered(int a, int b) => a < b ? (a, b) : (b, a);
+
+        var all = Success(await client.CallToolAsync("find_possible_duplicates", Args(("pageSize", 100))));
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, all, "find_possible_duplicates", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        var pairs = Pairs(all);
+        Assert.Equal(new[]
+        {
+            (manualId, bankId, 1, true, false, false),
+            (xOneId, xTwoId, 0, true, false, true),
+            (refOneId, refTwoId, 1, false, true, false),
+            (transferRowId, bankTransferId, 0, false, false, false),
+            (Ordered(dOne, dThree).Item1, Ordered(dOne, dThree).Item2, 1, true, false, false),
+            (Ordered(dTwo, dThree).Item1, Ordered(dTwo, dThree).Item2, 1, true, false, false)
+        }.OrderBy(p => p.Item1).ThenBy(p => p.Item2), pairs.OrderBy(p => p.First).ThenBy(p => p.Second));
+        // Newest first, by the earlier-added side's date.
+        var firstDates = all.GetProperty("items").EnumerateArray()
+            .Select(p => p.GetProperty("first").GetProperty("transactionDate").GetDateTime()).ToList();
+        Assert.Equal(firstDates.OrderByDescending(d => d), firstDates);
+
+        // One side in range is enough; a range neither side falls in finds nothing.
+        var onlyBankDay = Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(
+            ("startDate", today.AddDays(-4)), ("endDate", today.AddDays(-4).AddHours(1))))));
+        Assert.Equal([(manualId, bankId)], onlyBankDay.Select(p => (p.First, p.Second)));
+        Assert.Empty(Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(
+            ("startDate", today.AddDays(-20)), ("endDate", today.AddDays(-15)))))));
+
+        var firstPage = Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(("pageSize", 2)))));
+        var secondPage = Success(await client.CallToolAsync("find_possible_duplicates", Args(("pageSize", 2), ("page", 2))));
+        Assert.True(secondPage.GetProperty("hasNextPage").GetBoolean());
+        Assert.Equal(pairs.Skip(2).Take(2), Pairs(secondPage));
+        Assert.Equal(pairs.Take(2), firstPage);
+
+        // The viewer reads the shared account. Dismissals are each user's own, as on the web
+        // duplicates page, so the viewer still sees the pair the owner dismissed.
+        Assert.Equal(pairs.Select(p => (p.First, p.Second)).Append(Ordered(dOne, dTwo)).Order(),
+            Pairs(Success(await viewer.CallToolAsync("find_possible_duplicates", Args(("pageSize", 100)))))
+                .Select(p => (p.First, p.Second)).Order());
+        Assert.Empty(Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(("accountId", savingsId))))));
+        // The other user finds only the pair in their own account, and their dismissal of the
+        // owner's pair (seeded above) changes nothing for the owner.
+        var foreignPair = Assert.Single(Success(await foreign.CallToolAsync("find_possible_duplicates", Args()))
+            .GetProperty("items").EnumerateArray());
+        Assert.Equal(_otherAccountId, foreignPair.GetProperty("first").GetProperty("accountId").GetInt32());
+        Error(await foreign.CallToolAsync("find_possible_duplicates", Args(("accountId", _accountId))), "notFound");
+        Error(await client.CallToolAsync("find_possible_duplicates", Args(("accountId", 0))), "positiveId");
+        Error(await client.CallToolAsync("find_possible_duplicates", Args(
+            ("startDate", DateTime.UtcNow.AddDays(-400)), ("endDate", DateTime.UtcNow))), "transferSearchSpan");
+        Error(await client.CallToolAsync("find_possible_duplicates", Args(
+            ("startDate", DateTime.UtcNow), ("endDate", DateTime.UtcNow.AddDays(-1)))), "dateRange");
+    }
+
+    [Fact]
+    public void PairKeysOfDismissedGroupsNeverCollide()
+    {
+        var keys = PossibleDuplicates.DismissedPairKeys([
+            new DuplicateExclusion { TransactionIds = "3, 1,x,2" },
+            new DuplicateExclusion { TransactionIds = "5" }]);
+        Assert.Equal(new[] { PossibleDuplicates.PairKey(1, 2), PossibleDuplicates.PairKey(1, 3), PossibleDuplicates.PairKey(2, 3) }
+            .Order(), keys.Order());
+        // Packing two 32-bit IDs: (1, 2^32 - 1) and (2, -1 wrapped) would collide without widening.
+        Assert.NotEqual(PossibleDuplicates.PairKey(1, int.MaxValue), PossibleDuplicates.PairKey(2, 0));
+        Assert.NotEqual(PossibleDuplicates.PairKey(1, 3), PossibleDuplicates.PairKey(2, 3));
+    }
+
+    [Theory]
+    // Clocks go back from 01:00 to 00:00 on 25 October 2026, so midnight happens at 00:00Z and 01:00Z.
+    [InlineData("Atlantic/Azores", 2026, 10, 24, "2026-10-25T00:00:00Z")]
+    // Clocks jump from 00:00 to 01:00 on 6 September 2026, so the day starts at 01:00 (UTC-3).
+    [InlineData("America/Santiago", 2026, 9, 5, "2026-09-06T04:00:00Z")]
+    [InlineData("Pacific/Auckland", 2026, 5, 31, "2026-05-31T12:00:00Z")]
+    public void AStatementDayEndsAtTheFirstMomentOfTheNextLocalDay(string zone, int year, int month, int day, string expected)
+    {
+        var end = CheckReconciliationQueryHandler.EndOfLocalDayUtc(new DateOnly(year, month, day),
+            TimeZoneInfo.FindSystemTimeZoneById(zone));
+        Assert.Equal(DateTime.Parse(expected, null, System.Globalization.DateTimeStyles.AdjustToUniversal), end);
+        Assert.Equal(DateTimeKind.Utc, end.Kind);
+    }
+
+    [Fact]
+    public async Task ComparesTheLedgerWithAStatementAndPointsAtWhatMayExplainTheGap()
+    {
+        int accountId, dupFirst, dupSecond, manualDupId, nextDayBankId, nextDayManualId, pendingId, cancelledId, countedBankId;
+        decimal baseBalance = 1000m;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(new User { Id = _owner, Email = "owner@fixture.test", NormalizedEmail = "OWNER@FIXTURE.TEST",
+                UserName = "fixture-owner", NormalizedUserName = "FIXTURE-OWNER", TimeZone = "Pacific/Auckland" });
+            var account = new Account { UserId = _owner, Name = "Fixture statement account", Currency = "NZD",
+                Type = AccountType.Checking, CurrentBalance = baseBalance };
+            db.Add(account);
+            await db.SaveChangesAsync();
+            Transaction Row(decimal amount, DateTime date, string description, TransactionSource source = TransactionSource.BankApi,
+                TransactionStatus status = TransactionStatus.Cleared) => new()
+            {
+                AccountId = account.Id, Amount = amount, Description = description, Status = status, Source = source,
+                TransactionDate = DateTime.SpecifyKind(date, DateTimeKind.Utc), Type = TransactionType.Expense
+            };
+            var countedBank = Row(-100m, new(2026, 5, 31), "Fixture rent");                               // through May 31 UTC
+            var nextDayBank = Row(-40m, new(2026, 6, 1), "Fixture power");                                // June 1: not counted
+            var lateManual = Row(-30m, new(2026, 5, 31, 11, 30, 0), "Fixture late dinner", TransactionSource.Manual); // 23:30 NZST
+            var nextDayManual = Row(-20m, new(2026, 5, 31, 12, 30, 0), "Fixture breakfast", TransactionSource.Manual); // 00:30 June 1 NZST
+            var pendingFuel = Row(-15m, new(2026, 5, 30), "Fixture pending fuel", status: TransactionStatus.Pending);
+            var cancelled = Row(-999m, new(2026, 5, 20), "Fixture cancelled", status: TransactionStatus.Cancelled);
+            var dupManual = Row(-50m, new(2026, 5, 20, 3, 0, 0), "Fixture gym", TransactionSource.Manual);
+            var dupBank = Row(-50m, new(2026, 5, 21), "FIXTURE GYM");
+            db.AddRange(countedBank, nextDayBank, lateManual, nextDayManual, pendingFuel, cancelled, dupManual, dupBank,
+                Row(-80m, new(2026, 3, 1), "Fixture old purchase", TransactionSource.Manual),          // before the hints window
+                Row(-40m, new(2026, 6, 2), "Fixture power"),     // pairs with the June 1 power bill, both after the statement
+                Row(-12m, new(2026, 5, 28, 2, 0, 0), "Fixture voided taxi", TransactionSource.Manual, TransactionStatus.Cancelled),
+                // Auckland moves to daylight time on 27 September 2026, so that day is 23 hours long.
+                Row(-6m, new(2026, 9, 27, 10, 30, 0), "Fixture late snack", TransactionSource.Manual),     // 23:30 on the 27th
+                Row(-7m, new(2026, 9, 27, 11, 30, 0), "Fixture early snack", TransactionSource.Manual));   // 00:30 on the 28th
+            var connection = new BankConnection { UserId = _owner, AccountId = account.Id, ProviderId = "fixture" };
+            db.Add(connection);
+            await db.SaveChangesAsync();
+            SkippedBankTransaction Skip(decimal amount, DateTime date, int? matched, string reason) =>
+                new(DateTime.SpecifyKind(date, DateTimeKind.Utc), amount, $"SKIPPED {amount}", matched, reason, 0.9m);
+            var gymSkip = Skip(-50m, new(2026, 5, 21), dupBank.Id, BankSyncSkipLog.LikelyDuplicate);
+            db.AddRange(
+                new BankSyncLog { BankConnectionId = connection.Id, Status = BankSyncStatus.Completed,
+                    StartedAt = new DateTime(2026, 5, 25, 0, 0, 0, DateTimeKind.Utc), TransactionsSkipped = 4,
+                    Details = new BankSyncSkipLog([
+                        gymSkip,
+                        Skip(-70m, new(2026, 5, 22), cancelled.Id, BankSyncSkipLog.SameProviderId), // its row no longer counts
+                        Skip(-100m, new(2026, 5, 31), countedBank.Id, BankSyncSkipLog.SameProviderId), // certain and counted
+                        Skip(-5m, new(2026, 6, 2), null, BankSyncSkipLog.LikelyDuplicate)]).Serialize() }, // after the statement
+                new BankSyncLog { BankConnectionId = connection.Id, Status = BankSyncStatus.Completed,
+                    StartedAt = new DateTime(2026, 5, 26, 0, 0, 0, DateTimeKind.Utc), TransactionsSkipped = 3,
+                    // An overlapping sync saw the gym row again, and the -70 row again under another reason.
+                    Details = new BankSyncSkipLog([gymSkip,
+                        Skip(-70m, new(2026, 5, 22), cancelled.Id, BankSyncSkipLog.LikelyDuplicate)]).Serialize() },
+                // Started the evening before the hints window (1 April), when it was already 1 April at
+                // the bank in New Zealand, and skipped a row dated 1 April.
+                new BankSyncLog { BankConnectionId = connection.Id, Status = BankSyncStatus.Completed,
+                    StartedAt = new DateTime(2026, 3, 31, 18, 0, 0, DateTimeKind.Utc), TransactionsSkipped = 1,
+                    Details = new BankSyncSkipLog([Skip(-3m, new(2026, 4, 1), null, BankSyncSkipLog.LikelyDuplicate)]).Serialize() },
+                // The rent replayed with its own bank ID (certain, counted) alongside a second identical
+                // rent debit the sync took for it (likely duplicate): the second must still be listed.
+                new BankSyncLog { BankConnectionId = connection.Id, Status = BankSyncStatus.Completed,
+                    StartedAt = new DateTime(2026, 5, 27, 0, 0, 0, DateTimeKind.Utc), TransactionsSkipped = 2,
+                    Details = new BankSyncSkipLog([
+                        Skip(-100m, new(2026, 5, 31), countedBank.Id, BankSyncSkipLog.SameProviderId),
+                        Skip(-100m, new(2026, 5, 31), countedBank.Id, BankSyncSkipLog.LikelyDuplicate)]).Serialize() });
+            await db.SaveChangesAsync();
+            (accountId, dupFirst, dupSecond, manualDupId, nextDayBankId, nextDayManualId, pendingId, cancelledId, countedBankId) =
+                (account.Id, dupManual.Id, dupBank.Id, dupManual.Id, nextDayBank.Id, nextDayManual.Id, pendingFuel.Id, cancelled.Id, countedBank.Id);
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        var schema = (await client.ListToolsAsync()).Single(t => t.Name == "check_reconciliation").ProtocolTool.OutputSchema!.Value;
+        async Task<JsonElement> Check(decimal balance, params (string, object?)[] more) => Success(await client.CallToolAsync(
+            "check_reconciliation", Args([("accountId", accountId), ("statementBalance", balance), ("statementDate", "2026-05-31"), .. more])));
+        static List<(int Id, bool Explains)> Items(JsonElement hint) => hint.GetProperty("items").EnumerateArray()
+            .Select(i => (i.GetProperty("transaction").GetProperty("id").GetInt32(), i.GetProperty("explainsDifference").GetBoolean()))
+            .ToList();
+
+        // Counted: rent, the 23:30 dinner, pending fuel, both gym rows and the March purchase. Not
+        // counted: June 1 rows, including the breakfast entered at 00:30 June 1 Auckland time (12:30 May 31 UTC).
+        const decimal ledger = 1000m - 100m - 30m - 15m - 50m - 50m - 80m;
+        var result = await Check(ledger + 50m);
+        var errors = new List<string>();
+        SchemaCheck.Validate(schema, schema, result, "check_reconciliation", errors);
+        Assert.True(errors.Count == 0, string.Join("\n", errors));
+        Assert.Equal("statement", result.GetProperty("mode").GetString());
+        Assert.Equal("Pacific/Auckland", result.GetProperty("statementTimeZone").GetString());
+        Assert.Equal(ledger, result.GetProperty("ledgerBalance").GetDecimal());
+        Assert.Equal(ledger + 50m, result.GetProperty("comparedBalance").GetDecimal());
+        Assert.Equal(-50m, result.GetProperty("difference").GetDecimal());
+        Assert.False(result.GetProperty("balanced").GetBoolean());
+        Assert.False(result.GetProperty("matchesWithOppositeSign").GetBoolean());
+        Assert.Equal(new DateTime(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc), result.GetProperty("hintsFromUtc").GetDateTime().ToUniversalTime());
+
+        // The ledger is 50 lower than the statement: one copy of the gym payment accounts for it.
+        var duplicate = Assert.Single(result.GetProperty("possibleDuplicates").GetProperty("items").EnumerateArray());
+        Assert.Equal(dupFirst, duplicate.GetProperty("pair").GetProperty("first").GetProperty("id").GetInt32());
+        Assert.Equal(dupSecond, duplicate.GetProperty("pair").GetProperty("second").GetProperty("id").GetInt32());
+        Assert.True(duplicate.GetProperty("explainsDifference").GetBoolean());
+        var manual = result.GetProperty("manual");
+        Assert.Equal(2, manual.GetProperty("count").GetInt32());
+        Assert.Equal(-80m, manual.GetProperty("total").GetDecimal());
+        Assert.Contains((manualDupId, true), Items(manual));
+        var pending = result.GetProperty("pending");
+        Assert.Equal([(pendingId, false)], Items(pending));
+        Assert.False(pending.GetProperty("totalExplainsDifference").GetBoolean());
+        var dayAfter = result.GetProperty("datedDayAfterStatement");
+        Assert.Equal(new[] { nextDayBankId, nextDayManualId }.Order(), Items(dayAfter).Select(i => i.Id).Order());
+        Assert.Equal(-60m, dayAfter.GetProperty("total").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("datedOnOrAfterBankBalanceDay").ValueKind);
+
+        // Skipped rows: the gym skip once despite two syncs, and the skip whose matched row was
+        // cancelled. The certain skip of a counted row and the skip after the statement are left out.
+        var skipped = result.GetProperty("skippedBySync");
+        Assert.Equal(4, skipped.GetProperty("count").GetInt32());
+        Assert.False(skipped.GetProperty("complete").GetBoolean());
+        var skippedRows = skipped.GetProperty("items").EnumerateArray()
+            .Select(i => (i.GetProperty("amount").GetDecimal(),
+                i.GetProperty("matchedTransactionId").ValueKind == JsonValueKind.Null ? (int?)null : i.GetProperty("matchedTransactionId").GetInt32(),
+                i.GetProperty("matchedTransactionCounted").GetBoolean(), i.GetProperty("reason").GetString())).ToList();
+        Assert.Equal([(-100m, (int?)countedBankId, true, "likelyDuplicate"), (-70m, cancelledId, false, "sameProviderId"),
+            (-50m, dupSecond, true, "likelyDuplicate"), (-3m, null, false, "likelyDuplicate")], skippedRows);
+
+        // A missing row explains the gap when the ledger is higher by its amount.
+        var missingPower = await Check(ledger - 70m);
+        Assert.True(missingPower.GetProperty("skippedBySync").GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("amount").GetDecimal() == -70m).GetProperty("explainsDifference").GetBoolean());
+        var missingNextDay = await Check(ledger - 40m);
+        Assert.Contains((nextDayBankId, true), Items(missingNextDay.GetProperty("datedDayAfterStatement")));
+        Assert.True((await Check(ledger - 60m)).GetProperty("datedDayAfterStatement").GetProperty("totalExplainsDifference").GetBoolean());
+        Assert.True((await Check(ledger + 15m)).GetProperty("pending").GetProperty("totalExplainsDifference").GetBoolean());
+
+        var springDay = Success(await client.CallToolAsync("check_reconciliation", Args(("accountId", accountId),
+            ("statementBalance", 0m), ("statementDate", "2026-09-26"))));
+        Assert.Equal(["Fixture late snack"], springDay.GetProperty("datedDayAfterStatement").GetProperty("items").EnumerateArray()
+            .Select(i => i.GetProperty("transaction").GetProperty("description").GetString()));
+
+        Assert.True((await Check(ledger)).GetProperty("balanced").GetBoolean());
+        Assert.True((await Check(-ledger)).GetProperty("matchesWithOppositeSign").GetBoolean());
+        Assert.True((await Check(ledger, ("negateComparedBalance", true))).GetProperty("matchesWithOppositeSign").GetBoolean());
+        var negated = await Check(-ledger, ("negateComparedBalance", true));
+        Assert.True(negated.GetProperty("balanced").GetBoolean());
+        Assert.True(negated.GetProperty("comparedBalanceNegated").GetBoolean());
+        Assert.Equal(ledger, negated.GetProperty("comparedBalance").GetDecimal());
+
+        // A shorter look-back leaves out the older gym pair and the March row.
+        var recent = await Check(ledger + 50m, ("lookbackDays", 5));
+        Assert.Empty(recent.GetProperty("possibleDuplicates").GetProperty("items").EnumerateArray());
+        Assert.Equal(1, recent.GetProperty("manual").GetProperty("count").GetInt32());
+
+        // In a time zone behind UTC, a hand-entered row at exactly midnight UTC on June 1 was made on
+        // the evening of May 31 and counts; the breakfast (08:30 May 31 in New York) now counts too.
+        int eveningId, generatedId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await db.Users.SingleAsync(u => u.Id == _owner)).TimeZone = "America/New_York";
+            var evening = new Transaction { AccountId = accountId, Amount = -9m, Description = "Fixture evening taxi",
+                TransactionDate = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc), Source = TransactionSource.Manual,
+                Type = TransactionType.Expense };
+            // A transfer side the app generated from a June 1 bank row: marked hand-entered, but dated
+            // by the bank's calendar day, so it belongs to June 1 wherever the user lives.
+            var generated = new Transaction { AccountId = accountId, Amount = -11m, Description = "Fixture generated transfer side",
+                TransactionDate = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc), Source = TransactionSource.Manual,
+                Type = TransactionType.TransferComponent, TransferId = Guid.NewGuid() };
+            db.AddRange(evening, generated);
+            await db.SaveChangesAsync();
+            (eveningId, generatedId) = (evening.Id, generated.Id);
+        }
+        var newYork = await Check(0m);
+        Assert.Equal("America/New_York", newYork.GetProperty("statementTimeZone").GetString());
+        Assert.Equal(ledger - 20m - 9m, newYork.GetProperty("ledgerBalance").GetDecimal());
+        var newYorkNextDay = Items(newYork.GetProperty("datedDayAfterStatement")).Select(i => i.Id).ToList();
+        Assert.DoesNotContain(eveningId, newYorkNextDay);
+        Assert.Contains(generatedId, newYorkNextDay);
+
+        // Nothing was written: amounts and the stored base balance are as seeded.
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            Assert.Equal(baseBalance, (await db.Accounts.FindAsync(accountId))!.CurrentBalance);
+            Assert.Equal(-100m, (await db.Transactions.FindAsync(countedBankId))!.Amount);
+        }
+
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", accountId))), "noBalanceToCompare");
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", accountId), ("statementBalance", 5m))),
+            "statementBalanceAndDate");
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", accountId), ("statementDate", "2026-05-31"))),
+            "statementBalanceAndDate");
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", accountId), ("statementBalance", 5m),
+            ("statementDate", "2026-05-31"), ("lookbackDays", 0))), "lookbackDays");
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", _otherAccountId), ("statementBalance", 5m),
+            ("statementDate", "2026-05-31"))), "notFound");
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", 0))), "positiveId");
+    }
+
+    [Fact]
+    public async Task ComparesTheWholeLedgerWithTheBankReportedBalanceForTheConnectionOwnerOnly()
+    {
+        int todayId;
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var today = new Transaction { AccountId = _accountId, Amount = -5m, Description = "Fixture coffee today",
+                TransactionDate = DateTime.UtcNow.Date, Type = TransactionType.Expense, Source = TransactionSource.BankApi };
+            db.Add(today);
+            await db.SaveChangesAsync();
+            todayId = today.Id;
+        }
+
+        using var http = CreateHttp(_owner);
+        await using var client = await ConnectAsync(http);
+        using var viewerHttp = CreateHttp(_viewer);
+        await using var viewer = await ConnectAsync(viewerHttp);
+        var ledger = Success(await client.CallToolAsync("get_account", Args(("accountId", _accountId))))
+            .GetProperty("ledgerBalance").GetDecimal();
+
+        var result = Success(await client.CallToolAsync("check_reconciliation", Args(("accountId", _accountId))));
+        Assert.Equal("bankReported", result.GetProperty("mode").GetString());
+        Assert.Equal(ledger, result.GetProperty("ledgerBalance").GetDecimal());
+        Assert.Equal(1234.56m, result.GetProperty("comparedBalance").GetDecimal());
+        Assert.Equal(ledger - 1234.56m, result.GetProperty("difference").GetDecimal());
+        Assert.Equal(1200m, result.GetProperty("bankAvailableBalance").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("statementDate").ValueKind);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("datedDayAfterStatement").ValueKind);
+        Assert.Contains(result.GetProperty("datedOnOrAfterBankBalanceDay").GetProperty("items").EnumerateArray(),
+            i => i.GetProperty("transaction").GetProperty("id").GetInt32() == todayId);
+        var skipped = result.GetProperty("skippedBySync");
+        Assert.Equal(0, skipped.GetProperty("count").GetInt32());
+        Assert.True(skipped.GetProperty("complete").GetBoolean());
+
+        // With the bank and the ledger equal there is nothing to explain, even though today's rows
+        // (-5 and +5) add up to the zero gap.
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(new Transaction { AccountId = _accountId, Amount = 5m, Description = "Fixture refund today",
+                TransactionDate = DateTime.UtcNow.Date, Type = TransactionType.Income, Source = TransactionSource.BankApi });
+            await db.SaveChangesAsync();
+            (await db.BankConnections.SingleAsync(c => c.Id == _connectionId)).ProviderBalance = ledger + 5m;
+            await db.SaveChangesAsync();
+        }
+        var level = Success(await client.CallToolAsync("check_reconciliation", Args(("accountId", _accountId))));
+        Assert.True(level.GetProperty("balanced").GetBoolean());
+        var sameDay = level.GetProperty("datedOnOrAfterBankBalanceDay");
+        Assert.Equal(0m, sameDay.GetProperty("total").GetDecimal());
+        Assert.False(sameDay.GetProperty("totalExplainsDifference").GetBoolean());
+
+        // The viewer cannot see the bank's balance, but can check a statement; sync logs stay hidden.
+        Error(await viewer.CallToolAsync("check_reconciliation", Args(("accountId", _accountId))), "noBalanceToCompare");
+        var viewed = Success(await viewer.CallToolAsync("check_reconciliation", Args(("accountId", _accountId),
+            ("statementBalance", 0m), ("statementDate", DateTime.UtcNow.ToString("yyyy-MM-dd")))));
+        Assert.Equal(JsonValueKind.Null, viewed.GetProperty("skippedBySync").ValueKind);
+
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            (await db.BankConnections.SingleAsync(c => c.Id == _connectionId)).ProviderBalanceCurrency = "USD";
+            await db.SaveChangesAsync();
+        }
+        Error(await client.CallToolAsync("check_reconciliation", Args(("accountId", _accountId))), "balanceCurrencyMismatch");
     }
 
     [Fact]

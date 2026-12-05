@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using MyMascada.Application.Features.Accounts.Queries;
+using MyMascada.Application.Features.Reconciliation.Queries;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Application.Features.Transactions.DTOs;
 using MyMascada.Application.Features.Transfers.Queries;
@@ -104,6 +106,43 @@ public interface ITransactionRepository
     Task<IReadOnlyList<TransferCandidatePair>> GetTransferCandidatePairsAsync(
         IReadOnlyCollection<int> accountIds, int? accountId, DateTime fromUtc, DateTime toUtc, int maxDaysApart,
         int skip, int take, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Pairs of non-cancelled transactions in the same account, among <paramref name="accountIds"/>,
+    /// with exactly the same signed amount and dated at most
+    /// <see cref="PossibleDuplicates.MaxDaysApart"/> calendar days apart, at least one side dated in
+    /// [<paramref name="fromUtc"/>, <paramref name="toUtc"/>], both sides matching
+    /// <paramref name="bothSides"/> when given, and no pair whose <see cref="PossibleDuplicates.PairKey"/>
+    /// is in <paramref name="excludedPairKeys"/>. Ordered by the first (lower-ID) side's date, newest
+    /// first. Rows come with Account, Category and Splits loaded, untracked. Run it inside a
+    /// repeatable-read transaction: it reads twice and expects them to agree.
+    /// </summary>
+    Task<IReadOnlyList<DuplicatePair>> GetPossibleDuplicatePairsAsync(
+        IReadOnlyCollection<int> accountIds, DateTime fromUtc, DateTime toUtc,
+        Expression<Func<Transaction, bool>>? bothSides, IReadOnlyCollection<long> excludedPairKeys,
+        int skip, int take, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The account's stored base balance plus its non-cancelled transactions matching
+    /// <paramref name="counted"/> (all of them when null). The caller checks access.
+    /// </summary>
+    Task<decimal> GetLedgerBalanceAsync(int accountId, Expression<Func<Transaction, bool>>? counted,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// How many non-cancelled transactions of the account match <paramref name="filter"/>, their total,
+    /// and the newest <paramref name="take"/> with Account, Category and Splits loaded, untracked.
+    /// The caller checks access.
+    /// </summary>
+    Task<TransactionSlice> GetTransactionSliceAsync(int accountId, Expression<Func<Transaction, bool>> filter, int take,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Which of <paramref name="transactionIds"/> are non-cancelled transactions of the account that
+    /// match <paramref name="counted"/>. The caller checks access.
+    /// </summary>
+    Task<IReadOnlySet<int>> GetCountedTransactionIdsAsync(int accountId, IReadOnlyCollection<int> transactionIds,
+        Expression<Func<Transaction, bool>> counted, CancellationToken cancellationToken = default);
 
     // Amount normalization
     Task<IEnumerable<Transaction>> GetAllTransactionsForNormalizationAsync(Guid userId);

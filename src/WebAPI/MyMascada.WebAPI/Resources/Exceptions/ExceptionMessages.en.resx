@@ -169,6 +169,18 @@
   <data name="mcp_transferSearchSpan" xml:space="preserve">
     <value>Search at most 366 days of transactions at a time.</value>
   </data>
+  <data name="mcp_statementBalanceAndDate" xml:space="preserve">
+    <value>Pass statementBalance and statementDate together, or neither to compare with the bank-reported balance.</value>
+  </data>
+  <data name="mcp_lookbackDays" xml:space="preserve">
+    <value>lookbackDays must be from 1 to 366.</value>
+  </data>
+  <data name="mcp_noBalanceToCompare" xml:space="preserve">
+    <value>There is no balance to compare with. Pass statementBalance and statementDate, or sync the account's bank connection first (the bank-reported balance is shown only to the connection's owner).</value>
+  </data>
+  <data name="mcp_balanceCurrencyMismatch" xml:space="preserve">
+    <value>The bank reported this account's balance in a different currency, so it cannot be compared with the ledger. Compare with a statement balance instead.</value>
+  </data>
   <data name="mcp_transferNotUnlinkable" xml:space="preserve">
     <value>This transfer cannot be unlinked: one of its transactions was entered by hand and may have been created only to record the transfer, so unlinking it could leave an expense or income that never happened. It stays linked.</value>
   </data>
