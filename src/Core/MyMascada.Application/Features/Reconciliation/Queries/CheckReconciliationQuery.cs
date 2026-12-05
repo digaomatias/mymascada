@@ -130,9 +130,11 @@ public sealed class CheckReconciliationQueryHandler(
             return new(ReconciliationCheckOutcome.BalanceCurrencyMismatch);
 
         // Which transactions the compared balance should include. Bank, file and import rows are
-        // dated by calendar day (midnight UTC), so a statement includes them through that UTC day. A
-        // hand-entered row carries the moment it was entered for, so it counts through the end of the
-        // statement day in the user's time zone, even when that moment happens to be midnight UTC.
+        // dated by calendar day (midnight UTC), so a statement includes them through that UTC day. So
+        // is a transfer side the app generated from one of them: it is marked hand-entered but copies
+        // the bank row's date, midnight UTC. Any other hand-entered row carries the moment it was
+        // entered for, so it counts through the end of the statement day in the user's time zone,
+        // even when that moment happens to be midnight UTC.
         Expression<Func<Transaction, bool>> counted;
         DateTime referenceDay, utcEnd = default, localEnd = default;
         string? timeZoneId = null;
@@ -146,8 +148,11 @@ public sealed class CheckReconciliationQueryHandler(
             utcEnd = referenceDay.AddDays(1);
             localEnd = EndOfLocalDayUtc(day, zone);
             var (u, l) = (utcEnd, localEnd);
-            counted = t => (t.Source != TransactionSource.Manual && t.TransactionDate < u) ||
-                           (t.Source == TransactionSource.Manual && t.TransactionDate < l);
+            counted = t =>
+                ((t.Source != TransactionSource.Manual || (t.TransferId != null && t.TransactionDate == t.TransactionDate.Date)) &&
+                 t.TransactionDate < u) ||
+                (t.Source == TransactionSource.Manual && !(t.TransferId != null && t.TransactionDate == t.TransactionDate.Date) &&
+                 t.TransactionDate < l);
         }
         else
         {
@@ -179,8 +184,10 @@ public sealed class CheckReconciliationQueryHandler(
             // The local day after can be 23 or 25 hours long, so its end is computed, not added.
             var (u2, l2) = (utcEnd.AddDays(1), EndOfLocalDayUtc(request.StatementDate!.Value.AddDays(1), zone));
             dayAfter = await Hint(t =>
-                (t.Source != TransactionSource.Manual && t.TransactionDate >= u && t.TransactionDate < u2) ||
-                (t.Source == TransactionSource.Manual && t.TransactionDate >= l && t.TransactionDate < l2), Missing);
+                ((t.Source != TransactionSource.Manual || (t.TransferId != null && t.TransactionDate == t.TransactionDate.Date)) &&
+                 t.TransactionDate >= u && t.TransactionDate < u2) ||
+                (t.Source == TransactionSource.Manual && !(t.TransferId != null && t.TransactionDate == t.TransactionDate.Date) &&
+                 t.TransactionDate >= l && t.TransactionDate < l2), Missing);
         }
         else
         {

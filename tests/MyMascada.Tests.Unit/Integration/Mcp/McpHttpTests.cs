@@ -1087,7 +1087,7 @@ public sealed class McpHttpTests : IAsyncLifetime
 
         // In a time zone behind UTC, a hand-entered row at exactly midnight UTC on June 1 was made on
         // the evening of May 31 and counts; the breakfast (08:30 May 31 in New York) now counts too.
-        int eveningId;
+        int eveningId, generatedId;
         await using (var scope = _server.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -1095,14 +1095,21 @@ public sealed class McpHttpTests : IAsyncLifetime
             var evening = new Transaction { AccountId = accountId, Amount = -9m, Description = "Fixture evening taxi",
                 TransactionDate = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc), Source = TransactionSource.Manual,
                 Type = TransactionType.Expense };
-            db.Add(evening);
+            // A transfer side the app generated from a June 1 bank row: marked hand-entered, but dated
+            // by the bank's calendar day, so it belongs to June 1 wherever the user lives.
+            var generated = new Transaction { AccountId = accountId, Amount = -11m, Description = "Fixture generated transfer side",
+                TransactionDate = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc), Source = TransactionSource.Manual,
+                Type = TransactionType.TransferComponent, TransferId = Guid.NewGuid() };
+            db.AddRange(evening, generated);
             await db.SaveChangesAsync();
-            eveningId = evening.Id;
+            (eveningId, generatedId) = (evening.Id, generated.Id);
         }
         var newYork = await Check(0m);
         Assert.Equal("America/New_York", newYork.GetProperty("statementTimeZone").GetString());
         Assert.Equal(ledger - 20m - 9m, newYork.GetProperty("ledgerBalance").GetDecimal());
-        Assert.DoesNotContain(eveningId, Items(newYork.GetProperty("datedDayAfterStatement")).Select(i => i.Id));
+        var newYorkNextDay = Items(newYork.GetProperty("datedDayAfterStatement")).Select(i => i.Id).ToList();
+        Assert.DoesNotContain(eveningId, newYorkNextDay);
+        Assert.Contains(generatedId, newYorkNextDay);
 
         // Nothing was written: amounts and the stored base balance are as seeded.
         await using (var scope = _server.Services.CreateAsyncScope())
