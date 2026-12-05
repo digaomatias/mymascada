@@ -789,6 +789,8 @@ public sealed class McpHttpTests : IAsyncLifetime
     public async Task FindsSameAmountPairsInOneAccountAndLeavesOutDismissedOnes()
     {
         int manualId, bankId, xOneId, xTwoId, refOneId, refTwoId, transferRowId, bankTransferId, dOne, dTwo, dThree, savingsId;
+        // One date for the rows and the searches, so a run that crosses UTC midnight still lines up.
+        var today = DateTime.UtcNow.Date;
         await using (var scope = _server.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -802,7 +804,7 @@ public sealed class McpHttpTests : IAsyncLifetime
                 AccountId = accountId, Amount = amount, Description = description, Status = status, Source = source,
                 ExternalId = externalId, ReferenceNumber = reference,
                 // Bank rows are dated at midnight UTC; hand-entered ones carry a time of day.
-                TransactionDate = DateTime.UtcNow.Date.AddDays(-daysAgo).AddHours(source == TransactionSource.Manual ? 9 : 0),
+                TransactionDate = today.AddDays(-daysAgo).AddHours(source == TransactionSource.Manual ? 9 : 0),
                 Type = amount < 0 ? TransactionType.Expense : TransactionType.Income
             };
             // Hand-entered rows store a generated hash where bank rows keep the bank's ID.
@@ -874,10 +876,10 @@ public sealed class McpHttpTests : IAsyncLifetime
 
         // One side in range is enough; a range neither side falls in finds nothing.
         var onlyBankDay = Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(
-            ("startDate", DateTime.UtcNow.Date.AddDays(-4)), ("endDate", DateTime.UtcNow.Date.AddDays(-4).AddHours(1))))));
+            ("startDate", today.AddDays(-4)), ("endDate", today.AddDays(-4).AddHours(1))))));
         Assert.Equal([(manualId, bankId)], onlyBankDay.Select(p => (p.First, p.Second)));
         Assert.Empty(Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(
-            ("startDate", DateTime.UtcNow.Date.AddDays(-20)), ("endDate", DateTime.UtcNow.Date.AddDays(-15)))))));
+            ("startDate", today.AddDays(-20)), ("endDate", today.AddDays(-15)))))));
 
         var firstPage = Pairs(Success(await client.CallToolAsync("find_possible_duplicates", Args(("pageSize", 2)))));
         var secondPage = Success(await client.CallToolAsync("find_possible_duplicates", Args(("pageSize", 2), ("page", 2))));
@@ -985,6 +987,11 @@ public sealed class McpHttpTests : IAsyncLifetime
                     // An overlapping sync saw the gym row again, and the -70 row again under another reason.
                     Details = new BankSyncSkipLog([gymSkip,
                         Skip(-70m, new(2026, 5, 22), cancelled.Id, BankSyncSkipLog.LikelyDuplicate)]).Serialize() },
+                // Started the evening before the hints window (1 April), when it was already 1 April at
+                // the bank in New Zealand, and skipped a row dated 1 April.
+                new BankSyncLog { BankConnectionId = connection.Id, Status = BankSyncStatus.Completed,
+                    StartedAt = new DateTime(2026, 3, 31, 18, 0, 0, DateTimeKind.Utc), TransactionsSkipped = 1,
+                    Details = new BankSyncSkipLog([Skip(-3m, new(2026, 4, 1), null, BankSyncSkipLog.LikelyDuplicate)]).Serialize() },
                 // The rent replayed with its own bank ID (certain, counted) alongside a second identical
                 // rent debit the sync took for it (likely duplicate): the second must still be listed.
                 new BankSyncLog { BankConnectionId = connection.Id, Status = BankSyncStatus.Completed,
@@ -1042,13 +1049,14 @@ public sealed class McpHttpTests : IAsyncLifetime
         // Skipped rows: the gym skip once despite two syncs, and the skip whose matched row was
         // cancelled. The certain skip of a counted row and the skip after the statement are left out.
         var skipped = result.GetProperty("skippedBySync");
-        Assert.Equal(3, skipped.GetProperty("count").GetInt32());
+        Assert.Equal(4, skipped.GetProperty("count").GetInt32());
         Assert.False(skipped.GetProperty("complete").GetBoolean());
         var skippedRows = skipped.GetProperty("items").EnumerateArray()
-            .Select(i => (i.GetProperty("amount").GetDecimal(), i.GetProperty("matchedTransactionId").GetInt32(),
+            .Select(i => (i.GetProperty("amount").GetDecimal(),
+                i.GetProperty("matchedTransactionId").ValueKind == JsonValueKind.Null ? (int?)null : i.GetProperty("matchedTransactionId").GetInt32(),
                 i.GetProperty("matchedTransactionCounted").GetBoolean(), i.GetProperty("reason").GetString())).ToList();
-        Assert.Equal([(-100m, countedBankId, true, "likelyDuplicate"), (-70m, cancelledId, false, "sameProviderId"),
-            (-50m, dupSecond, true, "likelyDuplicate")], skippedRows);
+        Assert.Equal([(-100m, (int?)countedBankId, true, "likelyDuplicate"), (-70m, cancelledId, false, "sameProviderId"),
+            (-50m, dupSecond, true, "likelyDuplicate"), (-3m, null, false, "likelyDuplicate")], skippedRows);
 
         // A missing row explains the gap when the ledger is higher by its amount.
         var missingPower = await Check(ledger - 70m);
@@ -1150,6 +1158,23 @@ public sealed class McpHttpTests : IAsyncLifetime
         var skipped = result.GetProperty("skippedBySync");
         Assert.Equal(0, skipped.GetProperty("count").GetInt32());
         Assert.True(skipped.GetProperty("complete").GetBoolean());
+
+        // With the bank and the ledger equal there is nothing to explain, even though today's rows
+        // (-5 and +5) add up to the zero gap.
+        await using (var scope = _server.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.Add(new Transaction { AccountId = _accountId, Amount = 5m, Description = "Fixture refund today",
+                TransactionDate = DateTime.UtcNow.Date, Type = TransactionType.Income, Source = TransactionSource.BankApi });
+            await db.SaveChangesAsync();
+            (await db.BankConnections.SingleAsync(c => c.Id == _connectionId)).ProviderBalance = ledger + 5m;
+            await db.SaveChangesAsync();
+        }
+        var level = Success(await client.CallToolAsync("check_reconciliation", Args(("accountId", _accountId))));
+        Assert.True(level.GetProperty("balanced").GetBoolean());
+        var sameDay = level.GetProperty("datedOnOrAfterBankBalanceDay");
+        Assert.Equal(0m, sameDay.GetProperty("total").GetDecimal());
+        Assert.False(sameDay.GetProperty("totalExplainsDifference").GetBoolean());
 
         // The viewer cannot see the bank's balance, but can check a statement; sync logs stay hidden.
         Error(await viewer.CallToolAsync("check_reconciliation", Args(("accountId", _accountId))), "noBalanceToCompare");

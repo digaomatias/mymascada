@@ -165,8 +165,9 @@ public sealed class CheckReconciliationQueryHandler(
 
         // A row in the ledger that should not be there accounts for the gap when its amount equals it;
         // a row missing from the ledger does when its amount is the gap's opposite.
-        bool Extra(decimal amount) => amount == difference;
-        bool Missing(decimal amount) => -amount == difference;
+        // With no gap there is nothing to explain, even for a group that nets to zero.
+        bool Extra(decimal amount) => difference != 0m && amount == difference;
+        bool Missing(decimal amount) => difference != 0m && -amount == difference;
 
         var pending = await Hint(And(inWindow, t => t.Status == TransactionStatus.Pending), Extra);
         var manual = await Hint(And(inWindow, t => t.Source == TransactionSource.Manual), Extra);
@@ -224,8 +225,11 @@ public sealed class CheckReconciliationQueryHandler(
         Expression<Func<Transaction, bool>> counted, DateTime from, DateTime? utcEnd, Func<decimal, bool> explains,
         CancellationToken cancellationToken)
     {
-        var logs = await syncLogs.GetOwnerDetailsForAccountAsync(request.UserId, request.AccountId, from, MaxSyncLogs + 1,
-            cancellationToken);
+        // A bank dates rows by its own calendar day, which in time zones ahead of UTC starts up to 14
+        // hours before that UTC day, so a sync started the day before the window can hold skips
+        // dated inside it. Entries are filtered by their own dates below.
+        var logs = await syncLogs.GetOwnerDetailsForAccountAsync(request.UserId, request.AccountId, from.AddDays(-1),
+            MaxSyncLogs + 1, cancellationToken);
         if (logs is null)
             return null;
 
