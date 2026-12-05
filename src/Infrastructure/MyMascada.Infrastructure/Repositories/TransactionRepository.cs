@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using MyMascada.Application.Common.Interfaces;
 using MyMascada.Application.Common.Models;
+using MyMascada.Application.Features.Reconciliation.Queries;
 using MyMascada.Application.Features.Transactions.Queries;
 using MyMascada.Application.Features.Transactions.DTOs;
 using MyMascada.Application.Features.Transfers.Queries;
@@ -826,6 +827,97 @@ public class TransactionRepository : ITransactionRepository
         public DateTime OutgoingDate { get; init; }
         public DateTime IncomingDate { get; init; }
     }
+
+    public async Task<IReadOnlyList<DuplicatePair>> GetPossibleDuplicatePairsAsync(
+        IReadOnlyCollection<int> accountIds, DateTime fromUtc, DateTime toUtc,
+        Expression<Func<Transaction, bool>>? bothSides, IReadOnlyCollection<long> excludedPairKeys,
+        int skip, int take, CancellationToken cancellationToken = default)
+    {
+        var ids = accountIds.ToList();
+        if (ids.Count == 0)
+            return [];
+
+        // Fixed 24-hour steps on UTC-midnight dates, as in GetTransferCandidatePairsAsync.
+        const int days = PossibleDuplicates.MaxDaysApart;
+        const int dayHours = 24 * days;
+        var start = fromUtc.Date.AddDays(-days);
+        var end = toUtc.Date.AddDays(days + 1);
+        var rows = _context.Transactions.Where(t => ids.Contains(t.AccountId) &&
+            t.Status != TransactionStatus.Cancelled && t.TransactionDate >= start && t.TransactionDate < end);
+        if (bothSides is not null)
+            rows = rows.Where(bothSides);
+        var dismissed = excludedPairKeys.ToList();
+
+        var page = await (
+                from a in rows
+                join b in rows on new { a.AccountId, a.Amount } equals new { b.AccountId, b.Amount }
+                where a.Id < b.Id &&
+                      b.TransactionDate.Date >= a.TransactionDate.Date.AddHours(-dayHours) &&
+                      b.TransactionDate.Date <= a.TransactionDate.Date.AddHours(dayHours) &&
+                      ((a.TransactionDate >= fromUtc && a.TransactionDate <= toUtc) ||
+                       (b.TransactionDate >= fromUtc && b.TransactionDate <= toUtc)) &&
+                      !dismissed.Contains((long)a.Id * 4_294_967_296L + b.Id)
+                orderby a.TransactionDate descending, a.Id descending, b.Id descending
+                select new { FirstId = a.Id, SecondId = b.Id })
+            .Skip(skip).Take(take)
+            .ToListAsync(cancellationToken);
+        if (page.Count == 0)
+            return [];
+
+        var rowIds = page.SelectMany(p => new[] { p.FirstId, p.SecondId }).Distinct().ToList();
+        var loaded = await WithDetails(_context.Transactions.AsNoTracking())
+            .Where(t => rowIds.Contains(t.Id))
+            .ToDictionaryAsync(t => t.Id, cancellationToken);
+
+        // The caller runs both reads in one snapshot, so every page row is present.
+        return page.Select(p => new DuplicatePair(loaded[p.FirstId], loaded[p.SecondId])).ToList();
+    }
+
+    public async Task<decimal> GetLedgerBalanceAsync(int accountId, Expression<Func<Transaction, bool>>? counted,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = _context.Transactions.Where(t => t.AccountId == accountId && t.Status != TransactionStatus.Cancelled);
+        if (counted is not null)
+            rows = rows.Where(counted);
+        var baseBalance = await _context.Accounts.Where(a => a.Id == accountId)
+            .Select(a => a.CurrentBalance).SingleAsync(cancellationToken);
+        return baseBalance + (await rows.SumAsync(t => (decimal?)t.Amount, cancellationToken) ?? 0m);
+    }
+
+    public async Task<TransactionSlice> GetTransactionSliceAsync(int accountId, Expression<Func<Transaction, bool>> filter,
+        int take, CancellationToken cancellationToken = default)
+    {
+        var rows = _context.Transactions
+            .Where(t => t.AccountId == accountId && t.Status != TransactionStatus.Cancelled)
+            .Where(filter);
+        // Separate reads; the caller runs them in one snapshot, so they agree.
+        var count = await rows.CountAsync(cancellationToken);
+        if (count == 0)
+            return new TransactionSlice(0, 0m, []);
+        var total = await rows.SumAsync(t => t.Amount, cancellationToken);
+        var newest = await WithDetails(rows.AsNoTracking())
+            .OrderByDescending(t => t.TransactionDate).ThenByDescending(t => t.Id)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+        return new TransactionSlice(count, total, newest);
+    }
+
+    public async Task<IReadOnlySet<int>> GetCountedTransactionIdsAsync(int accountId, IReadOnlyCollection<int> transactionIds,
+        Expression<Func<Transaction, bool>> counted, CancellationToken cancellationToken = default)
+    {
+        var ids = transactionIds.ToList();
+        return (await _context.Transactions
+            .Where(t => t.AccountId == accountId && t.Status != TransactionStatus.Cancelled && ids.Contains(t.Id))
+            .Where(counted)
+            .Select(t => t.Id)
+            .ToListAsync(cancellationToken)).ToHashSet();
+    }
+
+    private static IQueryable<Transaction> WithDetails(IQueryable<Transaction> rows) => rows
+        .Include(t => t.Account)
+        .Include(t => t.Category)
+        .Include(t => t.Splits)
+            .ThenInclude(s => s.Category);
 
     public async Task<(decimal currentMonth, decimal previousMonth)> GetMonthlySpendingAsync(int accountId, Guid userId)
     {

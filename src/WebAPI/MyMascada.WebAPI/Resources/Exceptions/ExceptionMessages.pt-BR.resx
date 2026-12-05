@@ -169,6 +169,18 @@
   <data name="mcp_transferSearchSpan" xml:space="preserve">
     <value>Pesquise no máximo 366 dias de transações por vez.</value>
   </data>
+  <data name="mcp_statementBalanceAndDate" xml:space="preserve">
+    <value>Informe statementBalance e statementDate juntos, ou nenhum dos dois para comparar com o saldo informado pelo banco.</value>
+  </data>
+  <data name="mcp_lookbackDays" xml:space="preserve">
+    <value>lookbackDays deve ser de 1 a 366.</value>
+  </data>
+  <data name="mcp_noBalanceToCompare" xml:space="preserve">
+    <value>Não há saldo para comparar. Informe statementBalance e statementDate, ou sincronize antes a conexão bancária da conta (o saldo informado pelo banco só aparece para o dono da conexão).</value>
+  </data>
+  <data name="mcp_balanceCurrencyMismatch" xml:space="preserve">
+    <value>O banco informou o saldo desta conta em outra moeda, então ele não pode ser comparado com o registro. Compare com o saldo de um extrato.</value>
+  </data>
   <data name="mcp_transferNotUnlinkable" xml:space="preserve">
     <value>Esta transferência não pode ser desvinculada: uma das transações foi lançada manualmente e pode ter sido criada só para registrar a transferência, então desvinculá-la poderia deixar uma despesa ou receita que nunca aconteceu. Ela continua vinculada.</value>
   </data>

@@ -1,3 +1,4 @@
+using MyMascada.Application.Features.Reconciliation.Queries;
 using MyMascada.Domain.Entities;
 
 namespace MyMascada.Application.Common.Interfaces;
@@ -58,6 +59,14 @@ public interface IBankSyncLogRepository
     /// user owns on accounts the user can still read. Other logs are left out.
     /// </summary>
     Task<IReadOnlyDictionary<int, string?>> GetDetailsForOwnerAsync(Guid userId, IReadOnlyCollection<int> syncLogIds, CancellationToken ct = default);
+
+    /// <summary>
+    /// The newest <paramref name="take"/> sync logs that skipped rows, started at or after
+    /// <paramref name="startedFromUtc"/>, of bank connections the user owns on the account; null when
+    /// the user owns no bank connection on it. The caller checks the user can read the account.
+    /// </summary>
+    Task<IReadOnlyList<BankSyncLogDetails>?> GetOwnerDetailsForAccountAsync(
+        Guid userId, int accountId, DateTime startedFromUtc, int take, CancellationToken ct = default);
 
     /// <summary>
     /// Gets sync statistics for a bank connection.
