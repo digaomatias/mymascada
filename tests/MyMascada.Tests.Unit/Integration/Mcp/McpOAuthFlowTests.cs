@@ -455,12 +455,17 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
         var first = (await ConnectAsync(client, redirect, allowChanges: false)).GetProperty("refresh_token").GetString()!;
         (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.OK);
         await AgeUsedRefreshTokensAsync(TimeSpan.FromHours(1));
+        // Reusable until the password changes...
+        (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.OK);
 
         await ChangeSecurityStampAsync();
 
+        // ...then refused by the credential check, not by replay detection.
         using var again = await RefreshAsync(client, first);
         again.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await again.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("invalid_grant");
+        var error = await again.Content.ReadFromJsonAsync<JsonElement>();
+        error.GetProperty("error").GetString().Should().Be("invalid_grant");
+        error.GetProperty("error_description").GetString().Should().Be("The grant is no longer valid. Connect the app again.");
     }
 
     [Fact]
