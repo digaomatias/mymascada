@@ -17,6 +17,9 @@ public static class McpOAuth
 
     public const string TokenScheme = "MyMascadaMcpToken";
 
+    /// <summary>How long a refresh token works; a grant left unused for longer must sign in again.</summary>
+    public static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(30);
+
     public const string AuthorizePath = "oauth/authorize";
     public const string TokenPath = "oauth/token";
     public const string RevokePath = "oauth/revoke";

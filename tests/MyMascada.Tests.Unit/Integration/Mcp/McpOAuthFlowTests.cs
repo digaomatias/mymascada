@@ -34,6 +34,8 @@ using MyMascada.WebAPI.Extensions;
 using MyMascada.WebAPI.OAuth;
 using MyMascada.WebAPI.Services;
 using NSubstitute;
+using OpenIddict.Abstractions;
+using OpenIddict.EntityFrameworkCore.Models;
 using Xunit;
 
 namespace MyMascada.Tests.Unit.Integration.Mcp;
@@ -419,6 +421,65 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LocalAppCanSendAnAlreadyUsedRefreshTokenAgain()
+    {
+        // OpenBot's pattern: it refreshes straight after sign-in, keeps the first refresh token, and
+        // sends that one again when its access token runs out, long after the 30-second leeway.
+        const string redirect = "http://127.0.0.1:28417/mcp-auth";
+        var client = await RegisterAsync(redirect);
+        var first = (await ConnectAsync(client, redirect, allowChanges: false)).GetProperty("refresh_token").GetString()!;
+
+        (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.OK);
+        await AgeUsedRefreshTokensAsync(TimeSpan.FromHours(1));
+
+        using var again = await RefreshAsync(client, first);
+        again.StatusCode.Should().Be(HttpStatusCode.OK, await again.Content.ReadAsStringAsync());
+        var body = await again.Content.ReadFromJsonAsync<JsonElement>();
+        await using (var mcp = await McpAsync(body.GetProperty("access_token").GetString()!))
+            (await mcp.ListToolsAsync()).Should().NotBeEmpty();
+        (await RefreshAsync(client, body.GetProperty("refresh_token").GetString()!)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Disconnecting still ends it, old token included.
+        using var web = await WebClientAsync();
+        var apps = await web.GetFromJsonAsync<JsonElement>("/api/v1/connected-apps");
+        (await web.DeleteAsync("/api/v1/connected-apps/" + apps[0].GetProperty("id").GetString()))
+            .StatusCode.Should().Be(HttpStatusCode.NoContent);
+        (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task LocalAppReusingAnOldRefreshTokenAfterAPasswordChangeIsRefused()
+    {
+        const string redirect = "http://127.0.0.1:28417/mcp-auth";
+        var client = await RegisterAsync(redirect);
+        var first = (await ConnectAsync(client, redirect, allowChanges: false)).GetProperty("refresh_token").GetString()!;
+        (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.OK);
+        await AgeUsedRefreshTokensAsync(TimeSpan.FromHours(1));
+
+        await ChangeSecurityStampAsync();
+
+        using var again = await RefreshAsync(client, first);
+        again.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await again.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString().Should().Be("invalid_grant");
+    }
+
+    [Fact]
+    public async Task HostedClientReusingAnOldRefreshTokenLosesTheGrant()
+    {
+        var client = await RegisterAsync(ClaudeCallback);
+        var first = (await ConnectAsync(client, ClaudeCallback, allowChanges: false)).GetProperty("refresh_token").GetString()!;
+        using var refreshed = await RefreshAsync(client, first);
+        var second = (await refreshed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refresh_token").GetString()!;
+
+        // Within the leeway a retry is still accepted (a lost response); after it, reuse is a replay.
+        (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.OK);
+        await AgeUsedRefreshTokensAsync(TimeSpan.FromHours(1));
+
+        (await RefreshAsync(client, first)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await RefreshAsync(client, second)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
     public async Task DisconnectingStopsAccessImmediately()
     {
         var client = await RegisterAsync(ClaudeCallback);
@@ -624,6 +685,26 @@ public sealed class McpOAuthFlowTests : IAsyncLifetime
     {
         using var http = _server.CreateClient();
         return await http.PostAsync("/oauth/token", new FormUrlEncodedContent(form));
+    }
+
+    private Task<HttpResponseMessage> RefreshAsync(string client, string refreshToken) => TokenAsync(new()
+    {
+        ["grant_type"] = "refresh_token", ["client_id"] = client, ["refresh_token"] = refreshToken, ["resource"] = Resource
+    });
+
+    /// <summary>Moves every used refresh token's redemption back in time, past the reuse leeway.</summary>
+    private async Task AgeUsedRefreshTokensAsync(TimeSpan by)
+    {
+        await using var scope = _server.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var used = await db.Set<OpenIddictEntityFrameworkCoreToken<Guid>>()
+            .Where(t => t.Type == OpenIddictConstants.TokenTypeIdentifiers.RefreshToken &&
+                        t.Status == OpenIddictConstants.Statuses.Redeemed)
+            .ToListAsync();
+        used.Should().NotBeEmpty();
+        foreach (var token in used)
+            token.RedemptionDate -= by;
+        await db.SaveChangesAsync();
     }
 
     private async Task<HttpResponseMessage> PostMcpAsync(string token)
