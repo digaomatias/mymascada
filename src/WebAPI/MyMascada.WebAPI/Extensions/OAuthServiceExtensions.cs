@@ -66,11 +66,14 @@ public static class OAuthServiceExtensions
 
                 options.SetAuthorizationCodeLifetime(TimeSpan.FromMinutes(2))
                     .SetAccessTokenLifetime(TimeSpan.FromMinutes(15))
-                    .SetRefreshTokenLifetime(TimeSpan.FromDays(30))
+                    .SetRefreshTokenLifetime(McpOAuth.RefreshTokenLifetime)
                     // Rolling refresh tokens (the default): each refresh returns a new refresh token.
                     // A redeemed token stays usable for 30 seconds so a client whose response was lost
-                    // can retry; after that, reuse revokes the whole grant.
+                    // can retry; after that, reuse revokes the whole grant. Apps on the user's computer
+                    // may reuse one until it expires (NativeAppRefreshTokenReuse).
                     .SetRefreshTokenReuseLeeway(TimeSpan.FromSeconds(30));
+                options.RemoveEventHandler(OpenIddictServerHandlers.Protection.ValidateTokenEntry.Descriptor);
+                options.AddEventHandler(NativeAppRefreshTokenReuse.Descriptor);
 
                 options.AddSigningKey(signingKey).AddEncryptionKey(encryptionKey);
 

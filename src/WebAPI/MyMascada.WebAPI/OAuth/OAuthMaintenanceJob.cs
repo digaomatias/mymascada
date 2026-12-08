@@ -35,7 +35,9 @@ public sealed class OAuthMaintenanceJob : IOAuthMaintenanceJob
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        var threshold = DateTimeOffset.UtcNow.AddDays(-14);
+        // Keep used refresh tokens until they have expired: local apps may present one again until
+        // then (NativeAppRefreshTokenReuse), and a pruned token would sign them out early.
+        var threshold = DateTimeOffset.UtcNow - McpOAuth.RefreshTokenLifetime - TimeSpan.FromDays(1);
         var abandoned = await RevokeAbandonedGrantsAsync(cancellationToken);
         var tokens = await _tokens.PruneAsync(threshold, cancellationToken);
         var grants = await _authorizations.PruneAsync(threshold, cancellationToken);
